@@ -147,7 +147,9 @@ namespace SPI.Twamp.Server.Infrastructure
                     if (recordSuccess)
                     {
                         Interlocked.Exchange(ref endpoint.RetryAtTicks, 0);
-                        Volatile.Write(ref _activeUrl, endpoint.Url);
+                        var previous = Interlocked.Exchange(ref _activeUrl, endpoint.Url);
+                        if (previous != endpoint.Url)
+                            _logger.Info("Изменился активный адрес ClickHouse для {Target}: {Previous} → {Current}", Target, previous, endpoint.Url);
                     }
                     return endpoint.Url;
                 }

@@ -447,7 +447,7 @@ func TestExecute_RetriesOnBusyPort(t *testing.T) {
 
 	cfg := &Config{TwampyEmbedded: true, Twampy: ProbeToolConfig{Name: "python-не-существует"}}
 	results := newTestStore(t, 10)
-	runner := NewProbeRunner(cfg, results, NewRunRegistry(), NewRunCancelRegistry(), pool)
+	runner := NewProbeRunner(cfg, results, NewRunRegistry(), pool)
 
 	task := &TaskInfo{
 		Id: "busy-port", Title: "занятый порт", Mode: ModeTWampy,

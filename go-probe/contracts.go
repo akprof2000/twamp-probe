@@ -145,6 +145,7 @@ func (t TaskType) MarshalJSON() ([]byte, error) { return json.Marshal(string(t))
 
 // TaskInfo — описание задачи зондирования, получаемое от сервера.
 type TaskInfo struct {
+	DeliveryId      string            `json:"deliveryId,omitempty"`
 	IpAddress       string            `json:"ipAddress"`
 	Id              string            `json:"id"`
 	Title           string            `json:"title"`

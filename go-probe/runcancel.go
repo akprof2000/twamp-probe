@@ -1,14 +1,4 @@
-// Реестр активных запусков зондов: позволяет оборвать выполнение задачи прямо
-// в процессе, а не ждать её естественного завершения.
-//
-// Зачем: задача вроде «twping -c 300 -i 1» живёт минутами. Если её удалили на
-// сервере, недостаточно снять расписание — уже запущенный процесс зонда надо
-// завершить принудительно, иначе он продолжит мерить и занимать ресурсы ещё
-// несколько минут после удаления.
-//
-// Механика: на каждый запуск заводится свой контекст; его функция отмены
-// хранится здесь под идентификатором задачи. Отмена контекста через
-// exec.CommandContext убивает процесс, а configureProcessGroup — всё дерево.
+// Реестр отмены запусков, включая задачи в очереди диспетчера.
 package main
 
 import (
@@ -29,9 +19,9 @@ func NewRunCancelRegistry() *RunCancelRegistry {
 	return &RunCancelRegistry{active: map[string]map[uint64]context.CancelFunc{}}
 }
 
-// Track регистрирует запуск задачи и возвращает функцию снятия с учёта
-// (её вызывает исполнитель по завершении запуска, обычно через defer).
-func (r *RunCancelRegistry) Track(taskId string, cancel context.CancelFunc) func() {
+// Start регистрирует контекст на всё время запуска, от очереди до последнего замера.
+func (r *RunCancelRegistry) Start(parent context.Context, taskId string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -44,7 +34,8 @@ func (r *RunCancelRegistry) Track(taskId string, cancel context.CancelFunc) func
 	}
 	runs[id] = cancel
 
-	return func() {
+	return ctx, func() {
+		cancel()
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if runs, ok := r.active[taskId]; ok {

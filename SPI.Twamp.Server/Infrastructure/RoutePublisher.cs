@@ -36,9 +36,22 @@ public sealed class RoutePublisher(LiteDbContext db, CollectorRegistry registry,
     private async Task<LiveRoute> ReadRoute(string url, CancellationToken ct)
     {
         using var probe = registry.Connect(new Uri(PlanBuilder.Address(url)));
-        return await probe.GetFromJsonAsync<LiveRoute>("api/probeinterface/collectorroute", ct)
-            ?? throw new InvalidDataException("Проба не вернула назначение.");
+        try
+        {
+            return await probe.GetFromJsonAsync<LiveRoute>("api/probeinterface/collectorroute", ct)
+                ?? throw new InvalidDataException("Проба не вернула назначение.");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new HttpRequestException($"Чтение назначения с пробы {url}. {AccessHint(ex)}", ex, ex.StatusCode);
+        }
     }
+    private static string AccessHint(HttpRequestException ex) => ex.StatusCode switch
+    {
+        System.Net.HttpStatusCode.Forbidden => "HTTP 403. Проверьте, что Auth:ApiKey задан на этом узле.",
+        System.Net.HttpStatusCode.Unauthorized => "HTTP 401. Сверьте общий Auth:ApiKey на этом узле и конфигураторе.",
+        _ => ex.Message
+    };
     private const string Outdated = "Назначение изменено. Откройте конфигурацию со съёмника и повторите изменение.";
     /// <summary>Результат чтения доступной группы и адреса, для которых нужна повторная сверка.</summary>
     public sealed record ImportResult(int Probes, int Collectors, List<string> Unavailable);
@@ -117,6 +130,8 @@ public sealed class RoutePublisher(LiteDbContext db, CollectorRegistry registry,
             }
         }
         finally { gate.Release(); }
+        log.LogInformation("Конфигурация прочитана через {Seed}: восстановлено проб {Probes}, опрошено съёмников {Collectors}, недоступно узлов {Unavailable}",
+            first.Url, restored, visited.Count, unavailable.Count);
         return new(restored, visited.Count, unavailable);
     }
     private static bool IsRemoteError(Exception ex) => ex is HttpRequestException or OperationCanceledException or
@@ -141,6 +156,8 @@ public sealed class RoutePublisher(LiteDbContext db, CollectorRegistry registry,
                 : throw new ArgumentException("Неизвестный съёмник: " + id)).ToArray();
             if (members.DistinctBy(n => n.Url).Count() != members.Length) throw new ArgumentException("Адреса съёмников должны различаться.");
             if ((old?.Revision ?? 0) != expected) throw new InvalidOperationException(Outdated);
+            log.LogInformation("Запрошено изменение назначения пробы {Probe}, порядок съёмников {Order}, исходная ревизия {Revision}",
+                url, string.Join(" → ", ids), expected);
             var actual = await ReadRoute(url, ct);
             bool pendingBase = old is { Applied: false } && old.BaseRevision == actual.Revision;
             if (actual.Revision != expected && !pendingBase || old?.Conflict == true)
@@ -163,16 +180,28 @@ public sealed class RoutePublisher(LiteDbContext db, CollectorRegistry registry,
             await Distribute(record, ct);
             return record;
         }
+        catch (Exception ex) when (!ct.IsCancellationRequested && IsRemoteError(ex))
+        {
+            log.LogWarning("Проба {Probe}: назначение не подтверждено. {Reason}", url, ex.Message);
+            throw;
+        }
         finally { gate.Release(); }
     }
 
     private async Task Send(CollectorPeer member, CollectorRoute route, CancellationToken ct)
     {
         using var http = registry.Connect(new Uri(member.Url));
-        using var response = await http.PostAsJsonAsync("peer/route?recipient=" + Uri.EscapeDataString(member.Id), route, ct);
-        response.EnsureSuccessStatusCode();
-        var receipt = await response.Content.ReadFromJsonAsync<Receipt>(ct);
-        if (receipt?.Id != member.Id || receipt.Revision != route.Revision) throw new InvalidDataException("Изменился ID съёмника " + member.Id);
+        try
+        {
+            using var response = await http.PostAsJsonAsync("peer/route?recipient=" + Uri.EscapeDataString(member.Id), route, ct);
+            response.EnsureSuccessStatusCode();
+            var receipt = await response.Content.ReadFromJsonAsync<Receipt>(ct);
+            if (receipt?.Id != member.Id || receipt.Revision != route.Revision) throw new InvalidDataException("Изменился ID съёмника " + member.Id);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new HttpRequestException($"Передача назначения съёмнику {member.Id} ({member.Url}). {AccessHint(ex)}", ex, ex.StatusCode);
+        }
     }
 
     private async Task Distribute(ProbeRouteRecord record, CancellationToken ct)
@@ -201,6 +230,8 @@ public sealed class RoutePublisher(LiteDbContext db, CollectorRegistry registry,
             if (await response.Content.ReadFromJsonAsync<long>(ct) != record.Revision) throw new InvalidDataException("Проба не приняла назначение.");
             record.Applied = true;
             await db.ProbeRoutes.UpdateAsync(record);
+            log.LogInformation("Проба {Probe} подтвердила назначение. Ревизия {Revision}, порядок съёмников {Order}",
+                record.Probe, record.Revision, record.Members.Length == 0 ? "сбор снят" : string.Join(" → ", record.Members.Select(m => m.Id)));
             if (record.Members.Length == 0) await db.ScheduleReceipts.DeleteAsync(record.Probe);
         }
         // The probe already rejects the old revision, even if a removed peer stays offline.

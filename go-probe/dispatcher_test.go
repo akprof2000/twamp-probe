@@ -20,7 +20,7 @@ func (r *blockingRunner) RunForNodes(ctx context.Context, task *TaskInfo) {
 // newTestDispatcher собирает диспетчер с заглушкой исполнителя.
 func newTestDispatcher(ctx context.Context, runner Executor, workers int) *Dispatcher {
 	limiter := NewAdaptiveLimiter(workers, 1, workers)
-	return NewDispatcher(ctx, workers, 1000, runner, NewRunRegistry(), limiter)
+	return NewDispatcher(ctx, workers, 1000, runner, NewRunRegistry(), limiter, NewRunCancelRegistry(), nil)
 }
 
 func TestDispatcher_SkipsTaskWhilePreviousRunIsAlive(t *testing.T) {
@@ -169,7 +169,7 @@ func TestDispatcher_PanicReleasesSlotAndMark(t *testing.T) {
 
 	runner := &panicRunner{panicOn: "падучая", started: make(chan string, 8)}
 	limiter := NewAdaptiveLimiter(2, 1, 2)
-	d := NewDispatcher(ctx, 2, 100, runner, NewRunRegistry(), limiter)
+	d := NewDispatcher(ctx, 2, 100, runner, NewRunRegistry(), limiter, NewRunCancelRegistry(), nil)
 
 	for range 3 { // одна и та же задача падает несколько раз подряд
 		d.Enqueue(&TaskInfo{Id: "падучая", Title: "сломанный зонд", EndNode: "10.0.0.1", Circles: 1, Repeats: 1})

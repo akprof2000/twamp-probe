@@ -9,7 +9,8 @@ using System.Text.Json;
 namespace SPI.Twamp.Collector;
 
 public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, IClickHouseWriter writer,
-    IHttpClientFactory http, IConfiguration settings, ILogger<CollectorWorker> log, KeeperPlanStore keeper, LocalRoutes routes) : BackgroundService
+    IHttpClientFactory http, IConfiguration settings, ILogger<CollectorWorker> log, KeeperPlanStore keeper, LocalRoutes routes,
+    CollectorLoad load) : BackgroundService
 {
     private volatile CollectorCatalog _catalog = new([]);
     private readonly Dictionary<string,Task> _workers = new();
@@ -33,6 +34,9 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
 
     public object Exchange(ClickHouseState legacy) => new {
         Id = _id, Storage = Storage(legacy), Transfers = _transfers.ToArray().ToDictionary(),
+        Overload = routes.All().Select(r => r.Probe).Distinct()
+            .Select(probe => (Probe: probe, Reason: load.Pressure(probe))).Where(p => p.Reason != null)
+            .ToDictionary(p => p.Probe, p => p.Reason),
         SampledAt = DateTimeOffset.UtcNow
     };
 
@@ -80,7 +84,7 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
     private volatile VersionedPlan _plan = new(-1,CollectionPlan.Empty);
     private readonly Lazy<DeliveryBuffer> orderedBuffer = new(() => new DeliveryBuffer(Path.Combine(settings["ClickHouse:SpoolPath"] ?? "spool","ordered")));
 
-    public async Task RunOrderedAsync(string url, string token, Func<Task> verify, CancellationToken ct)
+    public async Task RunOrderedAsync(string url, string token, Func<Task> verify, Func<bool> yieldAfterBatch, CancellationToken ct)
     {
         var transport = new ProbeClient(settings,token);
         try
@@ -100,9 +104,9 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
                     File.Delete(saved);
                 }
             }
-            await RunProbeAsync(url,ct,verify:verify,transport:transport);
+            await RunProbeAsync(url,ct,verify:verify,transport:transport,yieldAfterBatch:yieldAfterBatch);
         }
-        finally { _states.TryRemove(url,out _); Interlocked.Increment(ref _version); }
+        finally { load.EndBatch(url); _states.TryRemove(url,out _); Interlocked.Increment(ref _version); }
     }
 
     public override void Dispose()
@@ -282,9 +286,12 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
     }
 
     private async Task RunProbeAsync(string url, CancellationToken ct, KeeperPlanStore.Lease? lease = null,long generation = 0,
-        Func<Task>? verify = null, IProbeClient? transport = null)
+        Func<Task>? verify = null, IProbeClient? transport = null, Func<bool>? yieldAfterBatch = null)
     {
         long received = 0;
+        long reportedRows = 0;
+        int deliveredBatches = 0;
+        long? lastReport = null;
         bool schemaReady = false;
         var since=Stopwatch.StartNew();
         double rate=0;
@@ -302,25 +309,32 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
         }
         while (!ct.IsCancellationRequested)
         {
+            string stage = "чтение очереди съёмника";
             try
             {
                 if (verify == null && lease == null && routes.Active(url) != 0) return;
+                if (yieldAfterBatch?.Invoke() == true) return;
                 var path = delivery.Peek(url);
                 if (path == null)
                 {
                     var catalog = _catalog;
                     if (verify==null && lease==null && !catalog.Probes.Contains(url)) return;
                     await Guard();
+                    stage = "чтение результатов с пробы";
                     var batch = await source.GetResultsAsync(url, ct);
                     if (batch.Items.Length > 0)
                     {
+                        if (verify != null) load.StartBatch(url);
                         var read = new BatchEvent(DateTimeOffset.UtcNow, batch.BatchId, batch.Items.Length);
                         UpdateTransfer(url, old => old with { Read = read });
+                        log.LogDebug("Съёмник {Collector} получил с пробы {Probe} пачку {Batch}, результатов {Count}",
+                            _id, url, batch.BatchId, batch.Items.Length);
                         Dictionary<Guid,string> titles;
                         try { titles = verify == null ? await GetLegacyTitlesAsync(batch,ct) : new(); }
                         catch(Exception ex) when(lease!=null && !ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
                         { titles=new(); log.LogDebug("Имена старых задач временно недоступны для {Probe}",url); }
                         var parse = Stopwatch.StartNew();
+                        stage = "запись пачки в локальный буфер";
                         path = await delivery.StageAsync(url, batch, titles, ct,lease!=null || verify!=null);
                         double cost = batch.Items.Length + new FileInfo(path).Length/4096d + parse.Elapsed.TotalMilliseconds;
                         var sample=cost/Math.Max(1,since.Elapsed.TotalSeconds);
@@ -339,10 +353,12 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
                 }
                 if (path != null)
                 {
+                    if (verify != null) load.StartBatch(url); // Includes a batch recovered from the local spool.
                     if (lease!=null ? !DeliveryBuffer.IsQuorumStored(path) : !DeliveryBuffer.IsStored(path))
                     {
                         try
                         {
+                            stage = "запись в ClickHouse " + writer.Target;
                             if (!schemaReady) { await writer.EnsureTableAsync(ct); schemaReady = true; }
                             await Guard();
                             path = await StoreBatch(path, url, lease!=null, ct);
@@ -355,7 +371,23 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
                         }
                     }
                     await Guard();
+                    stage = "подтверждение записи на пробе";
                     await DeliveryBuffer.AcknowledgeAsync(path, url, source, ct);
+                    if (verify != null) load.EndBatch(url);
+                    reportedRows += DeliveryBuffer.RowCount(path);
+                    deliveredBatches++;
+                    if (lastReport == null || Environment.TickCount64 - lastReport.Value >= 60000)
+                    {
+                        var batchID = Guid.ParseExact(Path.GetFileName(path).Split('.')[0], "N");
+                        _transfers.TryGetValue(url, out var transfer);
+                        var destination = transfer?.Stored?.Batch == batchID ? transfer.Stored.Endpoint : "из локального буфера";
+                        log.LogInformation("Съёмник {Collector}, проба {Probe}: запись в ClickHouse завершена, подтверждение отправлено. " +
+                            "С прошлого отчёта пачек {Batches}, строк {Rows}. Последняя пачка {Batch}, назначение {Endpoint} {Table}",
+                            _id, url, deliveredBatches, reportedRows, batchID, destination, writer.Target);
+                        lastReport = Environment.TickCount64;
+                        deliveredBatches = 0;
+                        reportedRows = 0;
+                    }
                 }
                 _states[url] = new(DateTime.Now, null, null, received, 0,_id,rate);
                 ClearFailure(url);
@@ -365,10 +397,12 @@ public sealed class CollectorWorker(DeliveryBuffer buffer, IProbeClient probe, I
             {
                 _states.TryGetValue(url, out var previous);
                 _states[url] = new(previous?.LastSuccess, DateTime.Now, ex.Message, received, (int)_retry.TotalSeconds);
-                ReportFailure(url, ex.Message);
+                string reason = stage + ": " + ex.Message;
+                ReportFailure(url, reason);
                 Interlocked.Increment(ref _version);
-                log.LogWarning("Доставка с {Probe}: {Reason}", url, ex.Message);
-                if(lease!=null || verify!=null) throw;
+                if (verify != null) throw new IOException(reason, ex);
+                log.LogWarning("Съёмник {Collector}, проба {Probe}: не удалась операция «{Stage}». {Reason}", _id, url, stage, ex.Message);
+                if(lease!=null) throw;
                 await Task.Delay(_retry, ct);
             }
         }

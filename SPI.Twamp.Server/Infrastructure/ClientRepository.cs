@@ -1,6 +1,6 @@
 // Ignore Spelling: SPI Twamp
 
-using LiteDB.Async;
+using LiteDB;
 using SPI.Twamp.Server.Abstractions;
 using SPI.Twamp.Server.Contracts;
 
@@ -29,7 +29,20 @@ namespace SPI.Twamp.Server.Infrastructure
             await _context.Clients.ExistsAsync(x => x.RequestInfo == requestInfo);
 
         /// <inheritdoc/>
-        public async Task InsertAsync(Client client) => _ = await _context.Clients.InsertAsync(client);
+        public async Task InsertAsync(Client client)
+        {
+            await _context.TaskWrites.WaitAsync();
+            try
+            {
+                await _context.InTransactionAsync(async db =>
+                {
+                    await LiteDbContext.ClientRows(db).InsertAsync(client);
+                    await LiteDbContext.DeliverySuspensions(db).DeleteAsync(client.RequestInfo);
+                    return true;
+                });
+            }
+            finally { _context.TaskWrites.Release(); }
+        }
 
         /// <inheritdoc/>
         public async Task UpdateAsync(Client client) => _ = await _context.Clients.UpdateAsync(client);
@@ -57,11 +70,25 @@ namespace SPI.Twamp.Server.Infrastructure
         public async Task AddIdentifyAsync(Identify identify) => _ = await _context.Identify.InsertAsync(identify);
 
         /// <inheritdoc/>
-        public async Task AddCleanupAsync(PendingProbeCleanup cleanup)
+        public async Task<bool> UnregisterAsync(string requestInfo)
         {
-            // Повторное удаление той же пробы не плодит записи — очистка одна на адрес.
-            _ = await _context.Cleanups.DeleteManyAsync(x => x.RequestInfo == cleanup.RequestInfo);
-            _ = await _context.Cleanups.InsertAsync(cleanup);
+            await _context.TaskWrites.WaitAsync();
+            try
+            {
+                return await _context.InTransactionAsync(async db =>
+                {
+                    if (await LiteDbContext.ClientRows(db).DeleteManyAsync(c => c.RequestInfo == requestInfo) == 0)
+                        return false;
+
+                    await LiteDbContext.TaskDeliveries(db).DeleteManyAsync(d => d.RequestInfo == requestInfo && !d.Task.Delete);
+                    await LiteDbContext.DeliverySuspensions(db).UpsertAsync(new BsonDocument { ["_id"] = requestInfo });
+                    var cleanups = LiteDbContext.CleanupRows(db);
+                    await cleanups.DeleteManyAsync(c => c.RequestInfo == requestInfo);
+                    await cleanups.InsertAsync(new PendingProbeCleanup { RequestInfo = requestInfo });
+                    return true;
+                });
+            }
+            finally { _context.TaskWrites.Release(); }
         }
 
         /// <inheritdoc/>

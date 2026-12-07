@@ -113,6 +113,7 @@ try
 
     // --- Прикладные сервисы ---
     _ = builder.Services.AddSingleton<ITaskService, TaskService>();
+    _ = builder.Services.AddSingleton<ProbeDeliveryLocks>();
     _ = builder.Services.AddSingleton<IClientService, ClientService>();
     _ = builder.Services.AddSingleton<IReportService, ReportService>();
     _ = builder.Services.AddSingleton<ITemplateRepository, TemplateRepository>();

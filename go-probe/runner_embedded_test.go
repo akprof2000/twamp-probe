@@ -18,7 +18,7 @@ func newEmbeddedRunner(t *testing.T, embedded bool) (*ProbeRunner, *ResultStore)
 		Twampy: ProbeToolConfig{Name: "python3-не-существует", Default: ""},
 	}
 	results := newTestStore(t, 100)
-	return NewProbeRunner(cfg, results, NewRunRegistry(), NewRunCancelRegistry(), nil), results
+	return NewProbeRunner(cfg, results, NewRunRegistry(), nil), results
 }
 
 func TestRunner_EmbeddedTwampyRunsWithoutExternalProcess(t *testing.T) {
@@ -88,7 +88,7 @@ func TestRunner_EmbeddedTwpingRunsWithoutExternalProcess(t *testing.T) {
 		Twamp: ProbeToolConfig{Name: "twping-не-существует"},
 	}
 	results := newTestStore(t, 100)
-	runner := NewProbeRunner(cfg, results, NewRunRegistry(), NewRunCancelRegistry(), nil)
+	runner := NewProbeRunner(cfg, results, NewRunRegistry(), nil)
 
 	task := &TaskInfo{
 		Id: "twamp-emb", Title: "встроенный twping", Mode: ModeTWamp,
@@ -115,7 +115,7 @@ func TestRunner_ExternalTwpingUsedWhenEmbeddedDisabled(t *testing.T) {
 	// Без настройки режим TWamp по-прежнему выполняется внешней утилитой.
 	cfg := &Config{Twamp: ProbeToolConfig{Name: "twping-не-существует"}}
 	results := newTestStore(t, 100)
-	runner := NewProbeRunner(cfg, results, NewRunRegistry(), NewRunCancelRegistry(), nil)
+	runner := NewProbeRunner(cfg, results, NewRunRegistry(), nil)
 
 	task := &TaskInfo{
 		Id: "twamp-ext", Title: "внешний twping", Mode: ModeTWamp,

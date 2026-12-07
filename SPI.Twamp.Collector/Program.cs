@@ -40,6 +40,8 @@ builder.Services.AddHttpClient("configurator", client =>
 builder.Services.AddSingleton<IProbeClient, ProbeClient>();
 builder.Services.AddSingleton<KeeperPlanStore>();
 builder.Services.AddSingleton<LocalRoutes>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<CollectorLoad>();
 builder.Services.AddHttpClient("peers", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(3);

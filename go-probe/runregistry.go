@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -35,21 +36,28 @@ func (r *RunRegistry) get(taskId, title, mode string) *TaskRunInfo {
 }
 
 // MarkStarted фиксирует начало выполнения задачи.
-func (r *RunRegistry) MarkStarted(task *TaskInfo) {
+func (r *RunRegistry) MarkStarted(ctx context.Context, task *TaskInfo) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	info := r.get(task.Id, task.Title, string(task.Mode))
 	info.Running++
 	now := CsTime{time.Now()}
 	info.LastStart = &now
 	info.Executions++
 	info.LastOutcome = OutcomeRunning
+	return true
 }
 
 // ReportOutcome фиксирует исход завершившегося запуска зонда.
-func (r *RunRegistry) ReportOutcome(taskId string, outcome RunOutcome, exitCode *int, result string) {
+func (r *RunRegistry) ReportOutcome(ctx context.Context, taskId string, outcome RunOutcome, exitCode *int, result string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	info := r.get(taskId, "", "")
 	info.LastOutcome = outcome
 	info.LastExitCode = exitCode
@@ -73,10 +81,11 @@ func (r *RunRegistry) ReportOutcome(taskId string, outcome RunOutcome, exitCode 
 func (r *RunRegistry) MarkFinished(taskId string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	info := r.get(taskId, "", "")
-	if info.Running > 0 {
-		info.Running--
+	info := r.states[taskId]
+	if info == nil || info.Running == 0 {
+		return
 	}
+	info.Running--
 	now := CsTime{time.Now()}
 	info.LastFinish = &now
 }

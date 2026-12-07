@@ -173,7 +173,7 @@ func embeddedMixRunner(t *testing.T, pool *PortPool) (*ProbeRunner, *ResultStore
 		Twampy:          ProbeToolConfig{Name: "python-не-существует"},
 	}
 	results := newTestStore(t, cfg.ResultBatchSize)
-	return NewProbeRunner(cfg, results, NewRunRegistry(), NewRunCancelRegistry(), pool), results
+	return NewProbeRunner(cfg, results, NewRunRegistry(), pool), results
 }
 
 func mixTask(id, title string, mode TaskMode, node, args string) *TaskInfo {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // fakeEnqueuer — заглушка диспетчера: копит поставленные в очередь задачи.
@@ -16,7 +17,7 @@ func (f *fakeEnqueuer) Enqueue(task *TaskInfo) { f.enqueued = append(f.enqueued,
 func newTestRegistry(t *testing.T) (*TaskRegistry, *fakeEnqueuer) {
 	t.Helper()
 	sink := &fakeEnqueuer{}
-	return NewTaskRegistry(filepath.Join(t.TempDir(), tasksFileName), sink, NewRunRegistry(), NewRunCancelRegistry()), sink
+	return NewTaskRegistry(filepath.Join(t.TempDir(), tasksFileName), sink, NewRunRegistry(), NewRunCancelRegistry(), nil), sink
 }
 
 func schedulerTask(id string) TaskInfo {
@@ -102,5 +103,60 @@ func TestRegistry_ClearAll(t *testing.T) {
 	}
 	if _, err := os.Stat(reg.file); !os.IsNotExist(err) {
 		t.Error("файл реестра должен быть удалён")
+	}
+}
+
+func TestRegistry_RespectsFutureStart(t *testing.T) {
+	reg, _ := newTestRegistry(t)
+	t.Cleanup(func() { reg.ClearAll() })
+	start := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	task := schedulerTask("future")
+	task.CronExpression = "* * * * * *"
+	task.CronWithSeconds = true
+	task.Start = CsTime{start}
+	task.End = CsTime{start}
+	if err := reg.MergeJobs([]TaskInfo{task}); err != nil {
+		t.Fatal(err)
+	}
+	status := reg.registry.GetAll()[0]
+	if status.NextRun == nil || !status.NextRun.Equal(start) {
+		t.Fatalf("next run = %v, want %v", status.NextRun, start)
+	}
+
+	task.Start = CsTime{start.Add(time.Second)}
+	if err := reg.MergeJobs([]TaskInfo{task}); err != nil {
+		t.Fatal(err)
+	}
+	if next := reg.registry.GetAll()[0].NextRun; next != nil {
+		t.Fatalf("next run = %v, want no run outside the schedule window", next)
+	}
+}
+
+func TestRegistry_StaleCallbackDoesNotEnqueueOrReschedule(t *testing.T) {
+	reg, sink := newTestRegistry(t)
+	t.Cleanup(func() { reg.ClearAll() })
+	task := schedulerTask("change")
+	task.Start = CsTime{time.Now().Add(time.Hour)}
+	if err := reg.MergeJobs([]TaskInfo{task}); err != nil {
+		t.Fatal(err)
+	}
+	stale := reg.tasks[task.Id]
+	task.Title = "updated"
+	if err := reg.MergeJobs([]TaskInfo{task}); err != nil {
+		t.Fatal(err)
+	}
+	currentTimer := reg.tasks[task.Id].timer
+	reg.fire(stale)
+	if len(sink.enqueued) != 0 || reg.tasks[task.Id].timer != currentTimer {
+		t.Fatal("superseded callback enqueued a run or replaced the current timer")
+	}
+	stale = reg.tasks[task.Id]
+	task.Delete = true
+	if err := reg.MergeJobs([]TaskInfo{task}); err != nil {
+		t.Fatal(err)
+	}
+	reg.fire(stale)
+	if len(sink.enqueued) != 0 || len(reg.KnownTaskIds()) != 0 {
+		t.Fatal("callback enqueued or recreated a deleted task")
 	}
 }

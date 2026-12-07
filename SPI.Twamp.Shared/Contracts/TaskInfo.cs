@@ -15,6 +15,10 @@ namespace SPI.Twamp.Server.Contracts
         /// Уникальный идентификатор задачи.
         /// </summary>
         public Guid Id { get; set; } = Guid.NewGuid();
+        /// <summary>Идентификатор доставки отдельного запуска разовой задачи, одинаковый при повторных отправках.</summary>
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? DeliveryId { get; set; }
         /// <summary>
         /// Человекочитаемое название задачи.
         /// </summary>

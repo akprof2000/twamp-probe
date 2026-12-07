@@ -72,11 +72,13 @@ function showExchange(samples) {
         s.error ? err(s.error) : exchangeStatus(registered ?? {requestInfo:s.url}).html];
     }));
   $('#exchangeCollectors').innerHTML = exchangeTable(
-    ['Съёмник','В буфере, строк','Ждут подтверждения, пачек','Выгружено строк с запуска','ClickHouse · адрес и таблица','Последний ответ / ошибка'],
+    ['Съёмник','В буфере, строк','Ждут подтверждения, пачек','Выгружено строк с запуска','ClickHouse · адрес и таблица','Перегрузка','Последний ответ / ошибка'],
     exchangeCollectors.map(s => {
       const st = s.data?.storage;
       return [escHtml(s.id)+'<br>'+escHtml(s.url), count(st?.pendingRows),count(st?.awaitingConfirmation),count(st?.rowsUploaded),
-        st ? escHtml(st.url)+'<br>'+escHtml(st.target) : '—',s.error ? err(s.error) : fmt(s.at) + (st?.lastError ? '<br>'+err(st.lastError) : '')];
+        st ? escHtml(st.url)+'<br>'+escHtml(st.target) : '—',
+        s.data?.overload ? Object.entries(s.data.overload).map(([url,reason])=>escHtml(url)+' · '+escHtml(reason)).join('<br>') || 'нет' : '—',
+        s.error ? err(s.error) : fmt(s.at) + (st?.lastError ? '<br>'+err(st.lastError) : '')];
     }));
   const rows = exchangeCollectors.flatMap(s => Object.entries(s.data?.transfers ?? {}).map(([url,t]) =>
     [escHtml(url),escHtml(s.id),batch(t.read,'рез.'),batch(t.stored,'стр.'),

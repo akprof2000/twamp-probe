@@ -19,7 +19,7 @@ public sealed class ScheduleReceipt
 }
 
 /// <summary>Отправляет изменения расписаний автономной пробе и хранит квитанцию после успешного SetJobs.</summary>
-public sealed class OrderedSchedules(LiteDbContext db, ITaskRepository tasks, CollectorRegistry registry)
+public sealed class OrderedSchedules(LiteDbContext db, ITaskRepository tasks, CollectorRegistry registry, ILogger<OrderedSchedules> log)
 {
     private static string Tag(HttpResponseMessage response) => response.Headers.ETag?.ToString()
         ?? throw new InvalidDataException("Проба не подтвердила версию расписания.");
@@ -96,6 +96,8 @@ public sealed class OrderedSchedules(LiteDbContext db, ITaskRepository tasks, Co
                 sent.EnsureSuccessStatusCode();
                 next.ETag = Tag(sent);
                 await db.ScheduleReceipts.UpsertAsync(next);
+                log.LogInformation("Проба {Probe} подтвердила расписание: изменений {Changes}, удалений {Removed}, задач по расписанию {Total}, ревизия назначения {Revision}",
+                    url, changes.Count, changes.Count(t => t.Delete), next.Tasks.Count, route.Revision);
             }
             return true;
         }

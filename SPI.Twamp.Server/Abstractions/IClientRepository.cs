@@ -46,8 +46,8 @@ namespace SPI.Twamp.Server.Abstractions
         /// <summary>Удаляет пробу из списка неопознанных (например, после подтверждения).</summary>
         Task RemoveIdentifyAsync(string requestInfo);
 
-        /// <summary>Регистрирует отложенную очистку удалённой пробы (перезаписывает существующую).</summary>
-        Task AddCleanupAsync(PendingProbeCleanup cleanup);
+        /// <summary>Удаляет регистрацию и команды пробы, блокирует доставку и сохраняет задание очистки.</summary>
+        Task<bool> UnregisterAsync(string requestInfo);
 
         /// <summary>Возвращает все отложенные очистки удалённых проб.</summary>
         Task<IReadOnlyList<PendingProbeCleanup>> GetCleanupsAsync();

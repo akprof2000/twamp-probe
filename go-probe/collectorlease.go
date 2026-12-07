@@ -56,6 +56,7 @@ func (l *collectorLease) change(cmd leaseCommand, now time.Time) string {
 		}
 		if cmd.Action == "release" {
 			l.token = ""
+			logResults.Info("Съёмник освободил право сбора", "съёмник", cmd.Collector, "ревизия", cmd.Revision)
 		} else {
 			l.expires = now.Add(collectorLeaseTTL)
 		}
@@ -66,6 +67,7 @@ func (l *collectorLease) change(cmd leaseCommand, now time.Time) string {
 		}
 		l.instance, l.owner, l.token = cmd.Instance, cmd.Collector, NewGuid()
 		l.expires = now.Add(collectorLeaseTTL)
+		logResults.Info("Право сбора выдано", "съёмник", cmd.Collector, "ревизия", cmd.Revision)
 		return l.token
 	}
 	return ""
@@ -133,6 +135,7 @@ func (a *apiServer) configureRoute(w http.ResponseWriter, r *http.Request) {
 		l.route = route
 		l.token = ""
 		a.tracker.autonomous.Store(len(route.Members) > 0)
+		logResults.Info("Назначение съёмников сохранено", "ревизия", route.Revision, "порядок", route.Members)
 	}
 	if len(route.Members) == 0 {
 		a.tasks.ClearAll()

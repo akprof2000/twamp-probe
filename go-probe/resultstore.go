@@ -60,6 +60,11 @@ func OpenResultStore(dir string, batchSize int) (*ResultStore, error) {
 	s := &ResultStore{db: db, path: path, drained: make(chan struct{}, 1),
 		batchSize: max(1, batchSize), signal: make(chan struct{}, 1), legacyPath: filepath.Join(dir, "JobResult.json")}
 	err = db.Update(func(tx *bolt.Tx) error {
+		for _, name := range [][]byte{commandReceiptBucket, commandInboxBucket} {
+			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.CreateBucketIfNotExists(rowsBucket)
 		if err != nil {
 			return err
@@ -126,8 +131,12 @@ func (s *ResultStore) Add(result ActionData) error {
 	if err != nil {
 		return err
 	}
+	return s.batchResult(func(tx *bolt.Tx) error { return appendRow(tx.Bucket(rowsBucket), data) })
+}
+
+func (s *ResultStore) batchResult(add func(*bolt.Tx) error) error {
 	s.mu.RLock()
-	err = s.db.Batch(func(tx *bolt.Tx) error { return appendRow(tx.Bucket(rowsBucket), data) })
+	err := s.db.Batch(add)
 	s.mu.RUnlock()
 	if err == nil {
 		select {

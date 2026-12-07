@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,7 +28,13 @@ func newTestRunner(t *testing.T, exec, args string) (*ProbeRunner, *ResultStore,
 	}
 	results := newTestStore(t, cfg.ResultBatchSize)
 	cancels := NewRunCancelRegistry()
-	return NewProbeRunner(cfg, results, NewRunRegistry(), cancels, nil), results, cancels
+	return NewProbeRunner(cfg, results, NewRunRegistry(), nil), results, cancels
+}
+
+func runTrackedForTest(runner *ProbeRunner, cancels *RunCancelRegistry, task *TaskInfo) {
+	ctx, finish := cancels.Start(context.Background(), task.Id)
+	defer finish()
+	runner.RunForNodes(ctx, task)
 }
 
 // probeTask — задача, выполняющая заведомо долгий зонд без таймаута.
@@ -47,7 +54,7 @@ func TestCancelTask_KillsRunningProbe(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runner.RunForNodes(context.Background(), task)
+		runTrackedForTest(runner, cancels, task)
 	}()
 
 	// Дожидаемся, пока запуск действительно начнётся.
@@ -118,7 +125,7 @@ func TestCancelAll_KillsEveryRunningProbe(t *testing.T) {
 	for _, task := range tasks {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			runner.RunForNodes(context.Background(), task)
+			runTrackedForTest(runner, cancels, task)
 		}()
 	}
 
@@ -152,7 +159,7 @@ func TestCancelTask_UntracksFinishedRuns(t *testing.T) {
 	runner, _, cancels := newTestRunner(t, "ping", quick)
 	task := probeTask("cccccccc-0000-0000-0000-000000000003")
 
-	runner.RunForNodes(context.Background(), task)
+	runTrackedForTest(runner, cancels, task)
 
 	if active := cancels.ActiveRuns(task.Id); active != 0 {
 		t.Errorf("после завершения осталось активных запусков: %d", active)
@@ -165,34 +172,153 @@ func TestCancelTask_UntracksFinishedRuns(t *testing.T) {
 func TestDeletedTask_CancelsRunThroughRegistry(t *testing.T) {
 	// Сквозная проверка: сервер прислал задачу с Delete=true — реестр обязан
 	// не только снять расписание, но и оборвать выполняющийся зонд.
+	runner, results, cancels := newTestRunner(t, "", "")
+	runner.cfg.TwampEmbedded = true
+	dispatcher, registry := dispatchCancellationTest(t, runner, cancels)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			accepted <- conn
+		}
+	}()
+	task := probeTask("dddddddd-0000-0000-0000-000000000004")
+	task.Mode = ModeTWamp
+	task.EndNode = listener.Addr().String()
+	task.Parameters = map[string]string{"args": "-c 100"}
+	receiveTaskForTest(t, registry, task)
+	select {
+	case conn := <-accepted:
+		t.Cleanup(func() { conn.Close() }) // Keep control traffic blocked until cancellation.
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe did not connect to local reflector")
+	}
+	deleteTaskForTest(t, registry, task)
+	waitUntilDispatchedTaskIsGone(t, dispatcher, task)
+	if len(results.TakeBatch(30*time.Millisecond).Items) != 0 || len(runner.registry.GetAll()) != 0 {
+		t.Fatal("canceled measurement produced a result or recreated task status")
+	}
+}
+
+func TestDeletedTask_CancelsWaitForDispatcherSlot(t *testing.T) {
 	exec, args := longRunningProbe()
 	runner, _, cancels := newTestRunner(t, exec, args)
-	registry := NewTaskRegistry(filepath.Join(t.TempDir(), tasksFileName), &fakeEnqueuer{}, NewRunRegistry(), cancels)
-
-	task := probeTask("dddddddd-0000-0000-0000-000000000004")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runner.RunForNodes(context.Background(), task)
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for cancels.ActiveRuns(task.Id) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("зонд так и не запустился")
-		}
-		time.Sleep(20 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	limiter := NewAdaptiveLimiter(1, 1, 1)
+	t.Cleanup(limiter.Close)
+	if !limiter.Acquire(ctx) {
+		t.Fatal("could not occupy dispatcher slot")
 	}
+	dispatcher := NewDispatcher(ctx, 1, 1, runner, runner.registry, limiter, cancels, nil)
+	registry := NewTaskRegistry(filepath.Join(t.TempDir(), tasksFileName), dispatcher, runner.registry, cancels, nil)
+	task := probeTask("waiting-for-worker")
+	receiveTaskForTest(t, registry, task)
+	queued := probeTask("queued")
+	waitForCancellationState(t, func() bool { return len(dispatcher.queue) == 0 })
+	receiveTaskForTest(t, registry, queued)
+	if len(dispatcher.queue) != 1 {
+		t.Fatal("second task should be queued while the worker waits for a slot")
+	}
+	deleteTaskForTest(t, registry, queued)
+	deleteTaskForTest(t, registry, task)
+	waitUntilDispatchedTaskIsGone(t, dispatcher, task)
+	waitUntilDispatchedTaskIsGone(t, dispatcher, queued)
+	if len(runner.registry.GetAll()) != 0 {
+		t.Fatal("a deleted run entered execution")
+	}
+}
 
+func TestDeletedTask_CancelsWaitForPort(t *testing.T) {
+	exec, args := longRunningProbe()
+	runner, results, cancels := newTestRunner(t, exec, args)
+	runner.ports = leasePool(t, 31400, 31400)
+	task := probeTask("waiting-for-port")
+	addr := localAddrFor(context.Background(), task.EndNode)
+	if _, ok := runner.ports.Acquire(context.Background(), addr); !ok {
+		t.Fatal("could not occupy port")
+	}
+	dispatcher, registry := dispatchCancellationTest(t, runner, cancels)
+	receiveTaskForTest(t, registry, task)
+	waitForCancellationState(t, func() bool { return runner.ports.Stats().Waited == 1 })
+	deleteTaskForTest(t, registry, task)
+	waitUntilDispatchedTaskIsGone(t, dispatcher, task)
+	if runner.ports.Stats().Taken != 1 || len(results.TakeBatch(30*time.Millisecond).Items) != 0 {
+		t.Fatal("deleted run acquired a port or produced a result")
+	}
+}
+
+func TestDeletedTask_CancelsPauseBetweenCycles(t *testing.T) {
+	quick := "-n 1"
+	if runtime.GOOS != "windows" {
+		quick = "-c 1"
+	}
+	runner, results, cancels := newTestRunner(t, "ping", quick)
+	dispatcher, registry := dispatchCancellationTest(t, runner, cancels)
+	task := probeTask("between-cycles")
+	task.Circles = 2
+	task.PauseSec = 60
+	receiveTaskForTest(t, registry, task)
+	batch := results.TakeBatch(3 * time.Second)
+	if len(batch.Items) != 1 || batch.Items[0].Outcome != string(OutcomeSuccess) {
+		t.Fatalf("expected the first measurement before the pause, got %+v", batch.Items)
+	}
+	deleteTaskForTest(t, registry, task)
+	waitUntilDispatchedTaskIsGone(t, dispatcher, task)
+	if count, _, err := results.deliveryState(); err != nil || count != 1 {
+		t.Fatalf("results after canceling pause = %d, err=%v", count, err)
+	}
+}
+
+func dispatchCancellationTest(t *testing.T, runner *ProbeRunner, cancels *RunCancelRegistry) (*Dispatcher, *TaskRegistry) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	limiter := NewAdaptiveLimiter(1, 1, 1)
+	dispatcher := NewDispatcher(ctx, 1, 10, runner, runner.registry, limiter, cancels, nil)
+	registry := NewTaskRegistry(filepath.Join(t.TempDir(), tasksFileName), dispatcher, runner.registry, cancels, nil)
+	return dispatcher, registry
+}
+
+func receiveTaskForTest(t *testing.T, registry *TaskRegistry, task *TaskInfo) {
+	t.Helper()
+	task.Type = TypeRepeater
+	if err := registry.MergeJobs([]TaskInfo{*task}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deleteTaskForTest(t *testing.T, registry *TaskRegistry, task *TaskInfo) {
+	t.Helper()
 	deleted := *task
 	deleted.Delete = true
-	deleted.Type = TypeScheduler
-	registry.MergeJobs([]TaskInfo{deleted})
+	deleted.DeliveryId = ""
+	if err := registry.MergeJobs([]TaskInfo{deleted}); err != nil {
+		t.Fatal(err)
+	}
+}
 
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("удаление задачи не оборвало выполняющийся зонд")
+func waitUntilDispatchedTaskIsGone(t *testing.T, dispatcher *Dispatcher, task *TaskInfo) {
+	t.Helper()
+	waitForCancellationState(t, func() bool {
+		_, busy := dispatcher.active.Load(task.Id)
+		return !busy
+	})
+}
+
+func waitForCancellationState(t *testing.T, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatal("task did not reach the expected state")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

@@ -135,7 +135,7 @@ func main() {
 		}
 		// Не «предупреждение», а описание расклада: перекрытие в поставляемых
 		// настройках сделано намеренно. Уровень оставлен предупреждающим, чтобы
-		// строка была видна при штатном Logging:Level = Warn — когда полезут
+		// строка была видна и при Logging:Level = Warn — когда начнутся
 		// коллизии, объяснение уже будет в журнале.
 		if overlap := checkPortRangeOverlap(from, to); overlap != "" {
 			logMain.Warn("Пул портов перекрывается с эфемерным диапазоном ядра",
@@ -145,7 +145,7 @@ func main() {
 		logMain.Info("Порты зондов выбирает ядро (Probe:PortRange не задан)")
 	}
 
-	runner := NewProbeRunner(cfg, results, runReg, cancels, ports)
+	runner := NewProbeRunner(cfg, results, runReg, ports)
 	// Предел одновременных запусков: настройка задаёт потолок, память — фактическое
 	// значение. Стартуем с малого и разгоняемся, а не запускаем всё разом.
 	limiter := NewAdaptiveLimiter(cfg.MaxParallel, cfg.MinParallel, cfg.StartParallel)
@@ -156,8 +156,8 @@ func main() {
 		Interval:    time.Duration(cfg.MemoryCheckSec) * time.Second,
 	})
 
-	dispatcher := NewDispatcher(ctx, cfg.MaxParallel, cfg.QueueCapacity, runner, runReg, limiter)
-	tasks := NewTaskRegistry(tasksFileName, dispatcher, runReg, cancels)
+	dispatcher := NewDispatcher(ctx, cfg.MaxParallel, cfg.QueueCapacity, runner, runReg, limiter, cancels, results)
+	tasks := NewTaskRegistry(tasksFileName, dispatcher, runReg, cancels, results)
 
 	// Сторож связи: молчание сервера дольше Probe:ServerTimeoutHours означает,
 	// что пробу удалили, — задачи останавливаются, расписание снимается.
@@ -169,11 +169,17 @@ func main() {
 		logMain.Error("Ошибка чтения назначений съёмников", "ошибка", err)
 		os.Exit(1)
 	}
+	go api.logDeliveryState(ctx)
 	if api.lease.route.Revision != 0 && len(api.lease.route.Members) == 0 {
 		tasks.ClearAll()
 	} else {
+		if err := results.recoverCommands(); err != nil {
+			logMain.Error("Не удалось восстановить разовые команды", "ошибка", err)
+			os.Exit(1)
+		}
 		tasks.Load()
 	}
+	go tasks.runCommands(ctx)
 	tracker.autonomous.Store(len(api.lease.route.Members) > 0)
 	go RunWatchdog(ctx, cfg.ServerTimeoutHours, tracker, tasks)
 	server := &http.Server{Addr: cfg.ListenAddr, Handler: api.routes()}
@@ -248,6 +254,8 @@ type scheduleWrite struct{ before, after, changes string }
 
 type apiServer struct {
 	lastScheduleWrite scheduleWrite
+	loggedAckOwner    string
+	hasLoggedAck      bool
 	lease             collectorLease
 	cfg               *Config
 	results           *ResultStore
@@ -311,7 +319,7 @@ func queryParam(r *http.Request, name string) string {
 // checkIn возвращает паспорт пробы: адреса, имя хоста, версию.
 func (a *apiServer) checkIn(w http.ResponseWriter, r *http.Request) {
 	requestInfo := queryParam(r, "requestInfo")
-	logHTTP.Info("CheckIn от сервера", "сервер", requestInfo, "версия_пробы", probeVersion)
+	logHTTP.Debug("Запрошен паспорт пробы", "версия_пробы", probeVersion)
 
 	ip, mac, ifaceName := firstInterface()
 	host, _ := os.Hostname()
@@ -332,6 +340,18 @@ func (a *apiServer) setJobs(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&jobs); err != nil {
 		http.Error(w, "Некорректное тело запроса: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	for i := range jobs {
+		job := &jobs[i]
+		if job.Type != TypeRepeater || job.Delete {
+			job.DeliveryId = ""
+		} else if job.DeliveryId != "" {
+			job.DeliveryId = normalizeDeliveryID(job.DeliveryId)
+			if job.DeliveryId == "" {
+				http.Error(w, "Некорректный deliveryId", http.StatusBadRequest)
+				return
+			}
+		}
 	}
 	a.lease.mu.Lock()
 	defer a.lease.mu.Unlock()
@@ -358,7 +378,6 @@ func (a *apiServer) setJobs(w http.ResponseWriter, r *http.Request) {
 			jobs = nil // Retry persistence without starting the same jobs twice.
 		}
 	}
-	logHTTP.Info("SetJobs: получены изменения задач", "задач", len(jobs))
 	err := a.tasks.MergeJobs(jobs)
 	if ordered {
 		write.after = scheduleTag(a.tasks.AllTasks())
@@ -366,8 +385,12 @@ func (a *apiServer) setJobs(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", write.after)
 	}
 	if err != nil {
+		logHTTP.Error("Не удалось сохранить изменения расписания", "изменений", len(jobs), "ошибка", err)
 		http.Error(w, "Не удалось сохранить расписание", http.StatusServiceUnavailable)
 		return
+	}
+	if len(jobs) > 0 {
+		logHTTP.Info("Изменения расписания сохранены", "изменений", len(jobs))
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -454,13 +477,18 @@ func (a *apiServer) checkData(w http.ResponseWriter, r *http.Request) {
 	}
 	batch, err := a.results.readBatch(30 * time.Second)
 	if err != nil {
+		logResults.Error("Не удалось прочитать пачку из results.db", "ошибка", err)
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	a.lease.mu.Lock()
 	allowed = a.allowDelivery(w, r)
+	owner := a.lease.owner
 	a.lease.mu.Unlock()
 	if allowed {
+		if len(batch.Items) > 0 {
+			logResults.Debug("Пачка подготовлена к выдаче", "съёмник", owner, "пачка", batch.BatchId, "результатов", len(batch.Items))
+		}
 		writeJSON(w, batch)
 	}
 }
@@ -483,10 +511,56 @@ func (a *apiServer) confirmData(w http.ResponseWriter, r *http.Request) {
 	}
 	confirmed, err := a.results.confirm(strings.ToLower(batchId), collector)
 	if err != nil {
+		logResults.Error("Не удалось сохранить подтверждение в results.db", "съёмник", collector, "пачка", batchId, "ошибка", err)
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	if confirmed {
+		if !a.hasLoggedAck || collector != a.loggedAckOwner {
+			logResults.Info("Подтверждено получение данных съёмником", "съёмник", collector, "пачка", batchId)
+			a.hasLoggedAck, a.loggedAckOwner = true, collector
+		} else {
+			logResults.Debug("Пачка подтверждена", "съёмник", collector, "пачка", batchId)
+		}
+	}
 	writeJSON(w, confirmed)
+}
+
+// The queue is sampled even when there are no collectors calling the probe.
+func (a *apiServer) logDeliveryState(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	previousCount, previousBatch := -1, ""
+	for {
+		count, ack, err := a.results.deliveryState()
+		a.lease.mu.Lock()
+		owner := "нет"
+		if a.lease.valid(a.lease.token, time.Now()) {
+			owner = a.lease.owner
+		}
+		a.lease.mu.Unlock()
+		if err != nil {
+			logResults.Warn("Не удалось прочитать состояние очереди", "ошибка", err)
+		} else {
+			batch := ""
+			fields := []any{"ожидают_подтверждения", count, "владелец", owner}
+			if ack != nil {
+				batch = ack.Batch
+				fields = append(fields, "последняя_пачка", batch, "подтверждена", ack.At, "результатов_в_пачке", ack.Results)
+			}
+			if count > 0 && previousCount > 0 && batch == previousBatch {
+				logResults.Warn("Очередь не получает подтверждений за минуту", fields...)
+			} else if count != previousCount || batch != previousBatch {
+				logResults.Info("Состояние очереди results.db", fields...)
+			}
+			previousCount, previousBatch = count, batch
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // firstInterface возвращает адрес, MAC и имя первого активного не-loopback интерфейса.

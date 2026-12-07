@@ -16,32 +16,41 @@ namespace SPI.Twamp.Server.Infrastructure
         /// <inheritdoc/>
         public async Task ReplaceSetAsync(string setName, IEnumerable<ProbeTemplate> templates)
         {
-            // Повторная загрузка файла обновляет только свой набор.
-            _ = await _context.Templates.DeleteManyAsync(x => x.SetName == setName);
             List<ProbeTemplate> list = [.. templates];
-            foreach (ProbeTemplate template in list)
+            // Сериализуем записи, включая создание коллекции при первой загрузке.
+            await _context.TemplateWriteLock.WaitAsync();
+            try
             {
-                template.SetName = setName;
+                foreach (ProbeTemplate template in list)
+                {
+                    template.SetName = setName;
+                }
+
+                await _context.InTransactionAsync(async transaction =>
+                {
+                    ILiteCollectionAsync<ProbeTemplate> collection = LiteDbContext.GetTemplates(transaction);
+                    _ = await collection.DeleteManyAsync(x => x.SetName == setName);
+                    if (list.Count > 0)
+                    {
+                        _ = await collection.InsertAsync(list);
+                    }
+
+                    return true;
+                });
             }
-            if (list.Count > 0)
+            finally
             {
-                _ = await _context.Templates.InsertAsync(list);
+                _context.TemplateWriteLock.Release();
             }
         }
 
         /// <inheritdoc/>
-        public async Task<IReadOnlyList<ProbeTemplate>> GetAllAsync()
-        {
-            IEnumerable<ProbeTemplate> data = await _context.Templates.FindAllAsync();
-            return [.. data];
-        }
+        public async Task<IReadOnlyList<ProbeTemplate>> GetAllAsync() =>
+            await _context.Templates.Query().ToListAsync();
 
         /// <inheritdoc/>
-        public async Task<IReadOnlyList<ProbeTemplate>> GetBySetAsync(string setName)
-        {
-            IEnumerable<ProbeTemplate> data = await _context.Templates.FindAsync(x => x.SetName == setName);
-            return [.. data];
-        }
+        public async Task<IReadOnlyList<ProbeTemplate>> GetBySetAsync(string setName) =>
+            await _context.Templates.Query().Where(x => x.SetName == setName).ToListAsync();
 
         /// <inheritdoc/>
         public async Task<IReadOnlyList<(string SetName, int Count)>> GetSetsAsync()
@@ -54,7 +63,17 @@ namespace SPI.Twamp.Server.Infrastructure
         }
 
         /// <inheritdoc/>
-        public async Task<int> DeleteSetAsync(string setName) =>
-            await _context.Templates.DeleteManyAsync(x => x.SetName == setName);
+        public async Task<int> DeleteSetAsync(string setName)
+        {
+            await _context.TemplateWriteLock.WaitAsync();
+            try
+            {
+                return await _context.Templates.DeleteManyAsync(x => x.SetName == setName);
+            }
+            finally
+            {
+                _context.TemplateWriteLock.Release();
+            }
+        }
     }
 }

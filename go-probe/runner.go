@@ -23,14 +23,13 @@ type ProbeRunner struct {
 	cfg      *Config
 	results  *ResultStore
 	registry *RunRegistry
-	cancels  *RunCancelRegistry // активные запуски — чтобы оборвать удалённую задачу
-	ports    *PortPool          // локальные порты зондов (nil — порт выбирает ядро)
-	baseDir  string             // каталог приложения — для PYTHONPATH вендоренного twampy
+	ports    *PortPool // локальные порты зондов (nil — порт выбирает ядро)
+	baseDir  string    // каталог приложения — для PYTHONPATH вендоренного twampy
 }
 
 // NewProbeRunner создаёт исполнитель.
 func NewProbeRunner(cfg *Config, results *ResultStore, registry *RunRegistry,
-	cancels *RunCancelRegistry, ports *PortPool) *ProbeRunner {
+	ports *PortPool) *ProbeRunner {
 
 	exe, err := os.Executable()
 	base := "."
@@ -39,12 +38,15 @@ func NewProbeRunner(cfg *Config, results *ResultStore, registry *RunRegistry,
 	}
 	return &ProbeRunner{
 		cfg: cfg, results: results, registry: registry,
-		cancels: cancels, ports: ports, baseDir: base,
+		ports: ports, baseDir: base,
 	}
 }
 
 // RunForNodes выполняет все циклы и повторы зонда для каждого узла задачи параллельно.
 func (r *ProbeRunner) RunForNodes(ctx context.Context, task *TaskInfo) {
+	if ctx.Err() != nil {
+		return
+	}
 	nodes := splitNodes(task.EndNode)
 	done := make(chan struct{}, len(nodes))
 	for _, node := range nodes {
@@ -76,7 +78,7 @@ func (r *ProbeRunner) runSingleNode(ctx context.Context, task *TaskInfo, node st
 	execName, args, env := r.buildCommand(task, node)
 
 	for circle := range task.Circles { // range по числу — Go 1.22
-		for range task.Repeats {
+		for repeat := range task.Repeats {
 			if ctx.Err() != nil {
 				return
 			}
@@ -85,13 +87,18 @@ func (r *ProbeRunner) runSingleNode(ctx context.Context, task *TaskInfo, node st
 			if result.Cancelled {
 				return // задачу удалили — прекращаем циклы, результат не отправляем
 			}
-			for {
-				if err := r.results.Add(result); err == nil {
+			lastForNode := circle == task.Circles-1 && repeat == task.Repeats-1
+			for ctx.Err() == nil {
+				if err := r.results.addRunResult(result, task.DeliveryId, lastForNode); err == nil {
 					break
 				} else {
 					logRunner.Error("Запись результата на диск не удалась, повтор через секунду", "результат", result.ResultId, "ошибка", err)
 				}
-				time.Sleep(time.Second)
+				select {
+				case <-time.After(time.Second):
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 		// Пауза между циклами (кроме последнего).
@@ -174,16 +181,16 @@ type runReport struct {
 
 // report пишет итог замера в журнал и в реестр статусов — ровно один раз на
 // замер, после того как исход стал окончательным.
-func (r *ProbeRunner) report(task *TaskInfo, node string, rep runReport) {
-	if rep.outcome == "" {
+func (r *ProbeRunner) report(ctx context.Context, task *TaskInfo, node string, rep runReport) {
+	if rep.outcome == "" || ctx.Err() != nil {
 		return // прогон отчитался сам
 	}
-	r.registry.ReportOutcome(task.Id, rep.outcome, rep.exitCode, rep.summary)
+	r.registry.ReportOutcome(ctx, task.Id, rep.outcome, rep.exitCode, rep.summary)
 	logRun(task, node, rep.outcome, rep.exitCode, rep.elapsed, rep.summary)
 }
 
 // cancelReason — обычная причина отмены: задачу удалили на сервере.
-const cancelReason = "Задача удалена — выполнение прервано"
+const cancelReason = "Выполнение задачи отменено"
 
 // cancelledRun оформляет прерванный запуск: замера больше никто не ждёт, поэтому
 // результат помечается отменённым и серверу не отправляется — иначе в отчёте
@@ -196,8 +203,6 @@ func (r *ProbeRunner) cancelledRun(task *TaskInfo, node string, started time.Tim
 	logRunner.Warn(message,
 		"название", task.Title, "узел", node, "режим", task.Mode,
 		"длительность", time.Since(started).Round(time.Millisecond), "задача", task.Id)
-	r.registry.ReportOutcome(task.Id, OutcomeNotStarted, nil, message)
-
 	result.Outcome = string(OutcomeNotStarted)
 	result.ErrorConsole = message
 	result.Cancelled = true
@@ -219,7 +224,7 @@ func (r *ProbeRunner) execute(
 
 	// Номера считаются по локальному адресу: на разных адресах один и тот же
 	// порт занимают разные замеры, и это не конфликт.
-	localAddr := probeLocalAddr(task.Mode, args, node)
+	localAddr := probeLocalAddr(ctx, task.Mode, args, node)
 
 	// Порт из пула может оказаться занят посторонним процессом: диапазон пробы
 	// пересекается с эфемерным диапазоном ядра, и чужое соединение способно
@@ -255,13 +260,13 @@ func (r *ProbeRunner) execute(
 			// отсидит карантин и вернётся сам, когда тот наконец закончит.
 			if report.leakedPort && portApplied {
 				r.ports.Blacklist(localAddr, port)
-				logRunner.Warn("Зонд не остановился по таймауту — порт остаётся занятым",
+				logRunner.Warn("Зонд не освободил локальный порт",
 					"порт", port, "адрес", localAddr, "режим", task.Mode,
 					"задача", task.Id, "узел", node)
 			} else {
 				r.ports.Release(localAddr, port)
 			}
-			r.report(task, node, report)
+			r.report(ctx, task, node, report)
 			return result
 		}
 
@@ -275,7 +280,7 @@ func (r *ProbeRunner) execute(
 				"порт", port, "попыток", attempt, "режим", task.Mode,
 				"свободно", pool.Free, "в_карантине", pool.Banned,
 				"задача", task.Id, "узел", node)
-			r.report(task, node, report)
+			r.report(ctx, task, node, report)
 			return result
 		}
 		logRunner.Warn("Порт занят посторонним процессом — в карантин, пробуем другой",
@@ -302,7 +307,7 @@ const portRetries = 10
 // у twampy, -S у twping). Её выбор важнее: арендуй мы номер на «маршрутном»
 // адресе, а зонд встань на указанный задачей — учёт разошёлся бы с
 // действительностью, и пул выдал бы этот номер второй раз.
-func probeLocalAddr(mode TaskMode, args []string, node string) string {
+func probeLocalAddr(ctx context.Context, mode TaskMode, args []string, node string) string {
 	switch mode {
 	case ModeTWampy:
 		if idx := indexOf(args, "sender"); idx >= 0 {
@@ -323,7 +328,7 @@ func probeLocalAddr(mode TaskMode, args []string, node string) string {
 			return args[idx+1]
 		}
 	}
-	return localAddrFor(node)
+	return localAddrFor(ctx, node)
 }
 
 // localAddrFor определяет, с какого адреса пойдёт замер на этот узел.
@@ -333,14 +338,15 @@ func probeLocalAddr(mode TaskMode, args []string, node string) string {
 // маршрутов — ровно тот, который потом возьмёт и сам зонд. Пустая строка
 // означает «определить не удалось»: тогда порт арендуется в общем наборе,
 // как было до учёта по адресам.
-func localAddrFor(node string) string {
+func localAddrFor(ctx context.Context, node string) string {
 	target := node
 	if _, _, err := net.SplitHostPort(node); err != nil {
 		// Порт для выбора маршрута роли не играет, но SplitHostPort его требует.
 		target = net.JoinHostPort(node, "862")
 	}
 
-	conn, err := net.Dial("udp", target)
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "udp", target)
 	if err != nil {
 		return ""
 	}
@@ -482,25 +488,19 @@ func (r *ProbeRunner) executeEmbedded(ctx context.Context, task *TaskInfo, node,
 
 	// Отмена работает так же, как для внешнего зонда: удаление задачи на сервере
 	// обрывает замер немедленно, а не после его окончания.
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	untrack := r.cancels.Track(task.Id, cancel)
-	defer untrack()
-
 	var deadline time.Time
 	if task.TimeoutSec > 0 {
 		deadline = started.Add(time.Duration(task.TimeoutSec) * time.Second)
 	}
 
-	output, errText, leaked := probe(runCtx, args, deadline)
-
-	// Отмена именно этого замера (задачу удалили), а не остановка всей пробы.
-	cancelled := runCtx.Err() != nil && ctx.Err() == nil
+	output, errText, leaked := probe(ctx, args, deadline)
 	timedOut := strings.Contains(errText, errTimeout.Error())
 
 	switch {
-	case cancelled:
-		return r.cancelledRun(task, node, started, cancelReason, &result)
+	case ctx.Err() != nil:
+		result, report := r.cancelledRun(task, node, started, cancelReason, &result)
+		report.leakedPort = leaked
+		return result, report
 
 	case timedOut:
 		errText = fmt.Sprintf("Задача прервана по таймауту %d c.", task.TimeoutSec)
@@ -572,9 +572,6 @@ func (r *ProbeRunner) executeOnce(
 	}
 	defer cancel()
 
-	untrack := r.cancels.Track(task.Id, cancel)
-	defer untrack()
-
 	cmd := exec.CommandContext(runCtx, execName, args...)
 	if env != nil {
 		cmd.Env = env
@@ -592,11 +589,7 @@ func (r *ProbeRunner) executeOnce(
 		// поломкой. Иначе по удалённой задаче уходит выдуманный результат «зонд не
 		// запустился», а в журнале появляется ERROR на ровном месте.
 		if runCtx.Err() != nil {
-			message := cancelReason
-			if ctx.Err() != nil {
-				message = "Проба останавливается — замер не начат"
-			}
-			return r.cancelledRun(task, node, started, message, &result)
+			return r.cancelledRun(task, node, started, cancelReason, &result)
 		}
 		// Зонд не запустился (например, утилита не установлена) — ошибка обязана
 		// дойти до сервера как результат, иначе задача выглядит «молча пропавшей».
@@ -604,7 +597,7 @@ func (r *ProbeRunner) executeOnce(
 		logRunner.Error("Задача: зонд не запустился",
 			"название", task.Title, "узел", node, "режим", task.Mode,
 			"команда", callLine, "ошибка", err, "задача", task.Id)
-		r.registry.ReportOutcome(task.Id, OutcomeStartFailed, nil, message)
+		r.registry.ReportOutcome(ctx, task.Id, OutcomeStartFailed, nil, message)
 		result.Outcome = string(OutcomeStartFailed)
 		result.ErrorConsole = message
 		return result, runReport{}
@@ -612,11 +605,9 @@ func (r *ProbeRunner) executeOnce(
 
 	waitErr := cmd.Wait()
 	timedOut := runCtx.Err() == context.DeadlineExceeded
-	// Отмена именно этого запуска (задачу удалили), а не остановка всей пробы.
-	cancelled := runCtx.Err() == context.Canceled && ctx.Err() == nil
 	exitCode := cmd.ProcessState.ExitCode()
 
-	if cancelled {
+	if ctx.Err() != nil {
 		return r.cancelledRun(task, node, started, cancelReason, &result)
 	}
 
@@ -657,7 +648,7 @@ func (r *ProbeRunner) executeOnce(
 	}
 }
 
-// logRun пишет итог одного прогона зонда: успех — Info, нештатный исход — Warn.
+// logRun пишет отдельные успешные замеры на Debug и нештатные исходы на Warn.
 // По записи видно, когда, какая задача и по какому узлу отработала и с каким результатом.
 func logRun(task *TaskInfo, node string, outcome RunOutcome, exitCode *int,
 	elapsed time.Duration, summary string) {
@@ -678,7 +669,7 @@ func logRun(task *TaskInfo, node string, outcome RunOutcome, exitCode *int,
 		"задача", task.Id,
 	)
 	if outcome == OutcomeSuccess {
-		logRunner.Info("Задача выполнена", fields...)
+		logRunner.Debug("Задача выполнена", fields...)
 		return
 	}
 	// Для нештатного исхода добавляем краткую причину (первая строка ошибки).

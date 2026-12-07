@@ -33,9 +33,8 @@ namespace SPI.Twamp.Server.Abstractions
         Task DeleteAsync(Guid id, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Полностью стирает задачу из БД (вторая ступень удаления). Если задача была
-        /// активной — сначала помечает удалённой; перед стиранием best-effort снимает её
-        /// с пробы, чтобы восстановление не вернуло её обратно.
+        /// Стирает определение задачи, сохраняя команду удаления и маркер,
+        /// исключающий восстановление задачи с пробы.
         /// </summary>
         /// <param name="id">Идентификатор задачи.</param>
         /// <param name="cancellationToken">Токен отмены.</param>
@@ -81,5 +80,8 @@ namespace SPI.Twamp.Server.Abstractions
         /// <param name="requestInfo">Адрес пробы.</param>
         /// <param name="cancellationToken">Токен отмены.</param>
         Task ReconcileAsync(string requestInfo, CancellationToken cancellationToken);
+
+        /// <summary>Доставляет сохранённые команды по явно указанным адресам до регистрации проб.</summary>
+        Task RetryPendingUnregisteredAsync(IReadOnlySet<string> registeredAddresses, CancellationToken cancellationToken);
     }
 }

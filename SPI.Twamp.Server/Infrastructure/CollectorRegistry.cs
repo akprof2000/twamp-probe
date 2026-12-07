@@ -16,7 +16,7 @@ public sealed class CollectorRegistration
 }
 
 /// <summary>Постоянный каталог съёмников с поддержкой прежнего Collector:Url.</summary>
-public sealed class CollectorRegistry(LiteDbContext db, IConfiguration config, IHttpClientFactory http, SPI.Twamp.HighAvailability.KeeperPlanStore keeper)
+public sealed class CollectorRegistry(LiteDbContext db, IConfiguration config, IHttpClientFactory http, SPI.Twamp.HighAvailability.KeeperPlanStore keeper, ILogger<CollectorRegistry> log)
 {
     /// <summary>Прежние пробы относятся к съёмнику default.</summary>
     public const string DefaultId = "default";
@@ -57,6 +57,7 @@ public sealed class CollectorRegistry(LiteDbContext db, IConfiguration config, I
             throw new InvalidDataException("Идентификатор съёмника должен содержать 1–64 символа a–z, 0–9, дефис или подчёркивание.");
         identity.Url = address.AbsoluteUri.TrimEnd('/');
         await db.Collectors.UpsertAsync(identity);
+        log.LogInformation("В каталог конфигуратора записан съёмник {Collector}, адрес {Url}", identity.Id, identity.Url);
         return identity;
     }
 

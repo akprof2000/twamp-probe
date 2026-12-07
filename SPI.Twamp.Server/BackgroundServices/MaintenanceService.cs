@@ -154,9 +154,8 @@ namespace SPI.Twamp.Server.BackgroundServices
 
                 // Для старых записей без DeletedAt ориентируемся на дату окончания.
                 DateTime reference = task.DeletedAt ?? task.End;
-                if (reference < taskCutoff)
+                if (reference < taskCutoff && await _tasks.PurgeAsync(task.Id, taskCutoff) != null)
                 {
-                    await _tasks.RemoveAsync(task.Id);
                     tasksPurged++;
                 }
             }

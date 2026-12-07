@@ -23,8 +23,7 @@ namespace SPI.Twamp.Server.BackgroundServices
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             _stopping = stoppingToken;
-            foreach (var client in await _clients.GetAllAsync())
-                await ReconcileSafeAsync(client.RequestInfo, stoppingToken);
+            await ReconcileProbesAsync(false, stoppingToken);
             await ReconcileLoopAsync(stoppingToken);
         }
         public void StartPolling(Client client) => _ = ReconcileSafeAsync(client.RequestInfo, _stopping);
@@ -49,13 +48,7 @@ namespace SPI.Twamp.Server.BackgroundServices
 
                 try
                 {
-                    IReadOnlyList<Client> allClients = await _clients.GetAllAsync();
-                    foreach (Client client in allClients)
-                    {
-                        await ReconcileSafeAsync(client.RequestInfo, cancellationToken);
-                        if (!await ordered.IsRouted(client.RequestInfo)) await RefreshVersionAsync(client, cancellationToken);
-                    }
-
+                    await ReconcileProbesAsync(true, cancellationToken);
                     await ProcessCleanupsAsync(cancellationToken);
                 }
                 catch (OperationCanceledException)
@@ -68,6 +61,20 @@ namespace SPI.Twamp.Server.BackgroundServices
                     _logger.Debug(ex, "Подробности ошибки цикла сверки задач");
                 }
             }
+        }
+
+        private async Task ReconcileProbesAsync(bool refreshVersions, CancellationToken ct)
+        {
+            var registered = await _clients.GetAllAsync();
+            foreach (var client in registered)
+            {
+                await ReconcileSafeAsync(client.RequestInfo, ct);
+                if (refreshVersions && !await ordered.IsRouted(client.RequestInfo))
+                    await RefreshVersionAsync(client, ct);
+            }
+
+            var addresses = registered.Select(c => c.RequestInfo).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await _taskService.RetryPendingUnregisteredAsync(addresses, ct);
         }
 
         /// <summary>
@@ -199,8 +206,7 @@ namespace SPI.Twamp.Server.BackgroundServices
         {
             try
             {
-                if (!await ordered.SyncIfRouted(requestInfo,cancellationToken))
-                    await _taskService.ReconcileAsync(requestInfo, cancellationToken);
+                await _taskService.ReconcileAsync(requestInfo, cancellationToken);
             }
             catch (OperationCanceledException)
             {

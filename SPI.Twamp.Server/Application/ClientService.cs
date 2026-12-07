@@ -3,6 +3,7 @@
 using NLog;
 using SPI.Twamp.Server.Abstractions;
 using SPI.Twamp.Server.Contracts;
+using SPI.Twamp.Server.Infrastructure;
 
 namespace SPI.Twamp.Server.Application
 {
@@ -12,7 +13,7 @@ namespace SPI.Twamp.Server.Application
     /// </summary>
     public sealed class ClientService(
         Logger logger, IClientRepository clients, IProbeClient probe, IProbePoller poller,
-        ITaskService taskService, IChangeNotifier changeNotifier) : IClientService
+        ITaskService taskService, IChangeNotifier changeNotifier, ProbeDeliveryLocks deliveryLocks) : IClientService
     {
         private readonly Logger _logger = logger;
         private readonly IClientRepository _clients = clients;
@@ -89,21 +90,17 @@ namespace SPI.Twamp.Server.Application
             // Сначала останавливаем опрос — чтобы фоновый цикл не «воскресил» статус пробы.
             _poller.StopPolling(requestInfo);
 
-            bool removed = await _clients.DeleteAsync(requestInfo);
+            var deliveryGate = deliveryLocks.For(requestInfo);
+            await deliveryGate.WaitAsync(cancellationToken);
+            bool removed;
+            try { removed = await _clients.UnregisterAsync(requestInfo); }
+            finally { deliveryGate.Release(); }
             await _clients.RemoveIdentifyAsync(requestInfo); // и из очереди неопознанных, если была
 
             if (removed && deleteTasks)
             {
                 // Пометка задач удалёнными + попытка снять их с самой пробы (если жива).
                 await _taskService.DeleteByRequestInfoAsync(requestInfo, cancellationToken);
-            }
-
-            if (removed)
-            {
-                // Отложенная очистка: фоновый цикл снимет ВСЕ задания с самой пробы,
-                // когда (и если) она будет доступна в течение «Probe:CleanupWaitHours»;
-                // по истечении срока задачи пробы и кэш вычищаются на сервере.
-                await _clients.AddCleanupAsync(new PendingProbeCleanup { RequestInfo = requestInfo });
             }
 
             _changeNotifier.Notify(); // список проб изменился — событие для интерфейса

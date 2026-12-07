@@ -203,6 +203,7 @@ jobs:
           trap 'docker rm -fv "$ch" >/dev/null' EXIT
           addr="http://$(docker port "$ch" 8123/tcp)"
           curl --retry 30 --retry-all-errors --retry-delay 1 --fail "$addr/ping"
+          python3 tests/task_delivery_smoke.py --probe go-probe/dist/twamp-probe-go/twamp-probe --configurator SPI.Twamp.Server/bin/Release/net11.0/SPI.Twamp.Server
           python3 tests/ordered_smoke.py --clickhouse "$addr" --probe go-probe/dist/twamp-probe-go/twamp-probe \
             --configurator SPI.Twamp.Server/bin/Release/net11.0/SPI.Twamp.Server \
             --collector SPI.Twamp.Collector/bin/Release/net11.0/SPI.Twamp.Collector
@@ -237,6 +238,10 @@ jobs:
             publish/*.zip
           generate_release_notes: true
           body: |
+            Конфигуратор сохраняет изменения расписаний, разовые задания и окончательные удаления для доставки после восстановления связи. Обновите пробы перед конфигуратором, чтобы они распознавали повторную доставку разовой команды.
+
+            Проба учитывает дату начала расписания и отменяет ожидающие запуски при удалении задачи. При ошибке замены набора шаблонов в LiteDB сохраняется предыдущая версия.
+
             **Ротация журнала съёмника.** Текущий `log/Collector.log` доступен для чтения обычным текстом. При достижении 10 МиБ съёмник сжимает его в `Collector.0.zip` и хранит до пяти ZIP-архивов.
 
             **Журналы и контроль доставки.** В «Статус проб → Обмен данными» видны очереди проб и съёмников, свободное место на пробе, последняя пачка, адрес ClickHouse и подтверждение доставки. Параметры журнала съёмника находятся в секциях `Logging` и `NLog` его `appsettings.json`.

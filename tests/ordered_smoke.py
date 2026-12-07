@@ -4,6 +4,7 @@ import concurrent.futures
 import http.client
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -43,6 +44,7 @@ class Relay:
         self.down = False
         self.partition = False
         self.inserts = 0
+        self.insert_delay = 0
         relay = self
         address = urlsplit(target)
         class Handler(BaseHTTPRequestHandler):
@@ -64,6 +66,8 @@ class Relay:
                     body=b''.join(parts)
                 conn = http.client.HTTPConnection(address.hostname,address.port,timeout=35)
                 try:
+                    if relay.insert_delay and 'JSONEachRow' in self.path:
+                        time.sleep(relay.insert_delay)
                     conn.request(self.command,self.path,body,headers={k:v for k,v in self.headers.items() if k.lower() not in ('host','connection','transfer-encoding')})
                     reply=conn.getresponse()
                     payload=reply.read()
@@ -110,6 +114,7 @@ def main():
         hdr={'X-ClickHouse-User':'default','X-ClickHouse-Key':os.environ.get('TWAMP_CLICKHOUSE_PASSWORD','')}
         with urlopen(Request(args.clickhouse,query.encode(),headers=hdr),timeout=10) as r:return r.read().decode().strip()
     backend=[Relay(args.clickhouse),Relay(args.clickhouse)]
+    writes={k:Relay(backend[0].url) for k in collectors}
     peers={k:Relay(urls[k]) for k in collectors}
     procs,logs={},{}
     with tempfile.TemporaryDirectory() as tmp:
@@ -139,6 +144,9 @@ def main():
                 cfg={'Urls':urls[k],'Auth':{'ApiKey':key}}
                 if k.startswith('manager'):
                     cfg.update({'Database':{'Path':str(d/'catalog.db')}})
+                    cfg['NLog']=json.loads((Path(args.configurator).parent/'appsettings.json').read_text(encoding='utf-8-sig'))['NLog']
+                    cfg['NLog']['targets']['file']['target']['fileName']=str(d/'log'/'BackEnd.log')
+                    cfg['NLog']['targets']['file']['target']['archiveFileName']=str(d/'log'/'BackEnd.{#}.zip')
                     if args.browser:cfg['StaticPathApp']=str(Path(args.configurator).parent/'wwwroot')
                 elif k in collectors:
                     log_config=json.loads((Path(args.collector).parent/'appsettings.json').read_text(encoding='utf-8-sig'))
@@ -148,9 +156,9 @@ def main():
                     cfg['NLog']['rules'][0]['minLevel']='Debug'
                     cfg['NLog']['targets']['file']['fileName']=str(d/'log'/'Collector.log')
                     cfg['NLog']['targets']['file']['archiveFileName']=str(d/'log'/'Collector.{#}.zip')
-                    cfg.update({'Collector':{'Id':k},
-                                'ClickHouse':{'Urls':[b.url for b in backend],'Database':'default','Table':table,
-                                              'Password':os.environ.get('TWAMP_CLICKHOUSE_PASSWORD',''),'TimeoutSec':5,'FailoverRetrySeconds':2,
+                    cfg.update({'Collector':{'Id':k,'Overload':{'SlowBatchSeconds':3,'RecoverySeconds':70}},
+                                'ClickHouse':{'Urls':[writes[k].url,backend[1].url],'Database':'default','Table':table,
+                                              'Password':os.environ.get('TWAMP_CLICKHOUSE_PASSWORD',''),'TimeoutSec':15,'FailoverRetrySeconds':2,
                                               'RetrySeconds':1,'SpoolPath':str(d/'spool')}})
                 else:
                     cfg['Probe']={'MaxParallel':4,'PortRange':'','ResultBatchSize':10,'ResultCompactMinMiB':1}
@@ -202,13 +210,23 @@ def main():
                 transfer=sample('collector','a')['data']['transfers'][urls['p1']]
                 return (probe.get('lastAck',{}).get('collector')=='a' and probe['disk']['totalBytes']>0
                         and probe['resultsDbBytes']>0 and transfer['read']['count']>0
-                        and transfer['stored']['endpoint']==backend[0].url)
+                        and transfer['stored']['endpoint']==writes['a'].url)
             check('Live exchange reports probe ACK, file sizes, batch receipt and exact ClickHouse destination',confirmed)
             check('Disk space reclaimed after all seeded results reached ClickHouse',
                   lambda:rows('space-check')==64 and (root/'p1'/'results.db').stat().st_size < initial_db_size//2)
             print('results.db before delivery:',initial_db_size,'bytes; after ACK:',(root/'p1'/'results.db').stat().st_size,'bytes',flush=True)
             check('Collector writes startup, ownership and insertion to stdout and rotating file',
                   lambda:all(logged('a',msg) for msg in ('Служба выгрузки в ClickHouse запущена','Съёмник a начал сбор','записана пачка')))
+            def log_chain():
+                probe_log=(root/'p1/log/probe.log').read_text(encoding='utf8',errors='replace')
+                collector_log=(root/'a/log/Collector.log').read_text(encoding='utf8',errors='replace')
+                manager_log=(root/'manager/log/BackEnd.log').read_text(encoding='utf8',errors='replace')
+                batch_ids=lambda lines,mark: {i.lower() for line in lines.splitlines() if mark in line
+                                              for i in re.findall(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}',line)}
+                return (batch_ids(collector_log,'подтверждение отправлено') & batch_ids(probe_log,'Подтверждено получение данных') and
+                        'подтвердила назначение' in manager_log and 'подтвердила расписание' in manager_log
+                        and all(key not in log for log in (probe_log,collector_log,manager_log)))
+            check('Probe, collector and configurator journals trace applied setup and the same delivered batch',log_chain)
             for relay in backend: relay.down=True
             check('Outage: probe retains results and the configurator reports a delivery error',
                   lambda:sample('probe',urls['p1'])['data']['pendingResults']>=2 and
@@ -242,6 +260,25 @@ def main():
             check('All revisions delivered',lambda:api(urls['p1']+'/api/probeinterface/collectorlease')['revision']==revisions['p1'] and owner('a','p1'))
             stop('manager')
             print('Configurator stopped',flush=True)
+            def busy(k):
+                return urls['p1'] in api(urls[k]+'/exchange')['overload']
+            def confirmed_by(k):
+                state=api(urls['p1']+'/api/probeinterface/probestate')
+                return state['owner']==k and state.get('lastAck',{}).get('collector')==k
+            writes['a'].insert_delay=6
+            check('Slow A hands P1 to B with the configurator stopped',lambda:busy('a') and confirmed_by('b'))
+            writes['b'].insert_delay=6
+            check('A and B overloaded: C confirms P1',lambda:busy('a') and busy('b') and confirmed_by('c'))
+            writes['c'].insert_delay=6
+            check('All three collectors report overload',lambda:all(busy(k) for k in collectors))
+            last=api(urls['p1']+'/api/probeinterface/probestate')['lastAck']['batch']
+            check('All overloaded: current C retains ownership and confirms another batch',
+                  lambda:all(busy(k) for k in collectors) and confirmed_by('c') and
+                  api(urls['p1']+'/api/probeinterface/probestate')['lastAck']['batch']!=last)
+            check('Collector journal explains continuing without a ready reserve',lambda:logged('c','Готового резерва нет'))
+            for relay in writes.values(): relay.insert_delay=0
+            check('After recovery the configured primary resumes each probe',
+                  lambda:confirmed_by('a') and owner('b','p2'),seconds=115)
             for relay in peers.values():relay.partition=True
             time.sleep(34)
             assert owner('a','p1') and owner('b','p2')
@@ -316,7 +353,7 @@ def main():
             raise
         finally:
             for k in list(procs):stop(k)
-            for relay in [*backend,*peers.values()]:relay.close()
+            for relay in [*writes.values(),*backend,*peers.values()]:relay.close()
             sql(f'DROP TABLE IF EXISTS default.{table}')
 
 

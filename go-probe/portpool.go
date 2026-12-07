@@ -247,13 +247,14 @@ func (p *PortPool) Acquire(ctx context.Context, addr string) (int, bool) {
 		if !waited {
 			p.waited++
 			waited = true
-			// sync.Cond не умеет ждать по контексту, поэтому будильник ставит
-			// отдельная горутина — ровно одна на всё ожидание, а не на каждый
-			// его виток. Она завершится вместе с контекстом задачи.
-			go func() {
-				<-ctx.Done()
+			// Берём тот же mutex, чтобы отмена не потерялась между
+			// проверкой контекста и вызовом Wait.
+			stop := context.AfterFunc(ctx, func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
 				p.cond.Broadcast()
-			}()
+			})
+			defer stop()
 		}
 		// Разбудит либо Release, либо сборщик: портов, которые никто не вернёт,
 		// в пуле не бывает.

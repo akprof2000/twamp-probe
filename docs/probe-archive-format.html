@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Локальный архив результатов пробы — формат</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1c2330; --muted: #5b6676; --line: #dfe4ea;
+    --soft: #f5f7fa; --accent: #1f6feb; --code-bg: #f0f3f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14181f; --fg: #e3e8ef; --muted: #98a3b3; --line: #2b3340;
+      --soft: #1b212b; --accent: #6ea8ff; --code-bg: #1f2632;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.3rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 28px 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 0.9em; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+    padding: 14px 16px; overflow-x: auto; line-height: 1.45;
+  }
+  pre code { background: none; padding: 0; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  td:first-child { white-space: nowrap; }
+  .note {
+    background: var(--soft); border-left: 4px solid var(--accent);
+    padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 16px 0;
+  }
+  nav { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+  nav ol { margin: 0; padding-left: 20px; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Локальный архив результатов пробы</h1>
+<p class="lead">Как проба сохраняет замеры на диск и в каком формате лежат данные. Проба на Go, начиная с версии 1.25.0; разобранные метрики (<code>stats</code>) — со следующей версии.</p>
+
+<nav>
+  <ol>
+    <li><a href="#what">Что это и как работает</a></li>
+    <li><a href="#settings">Настройки</a></li>
+    <li><a href="#files">Файлы архива</a></li>
+    <li><a href="#record">Формат записи</a></li>
+    <li><a href="#stats">Разобранные метрики — <code>stats</code></a></li>
+    <li><a href="#modes">Что заполняется в каждом режиме</a></li>
+    <li><a href="#example">Полный пример</a></li>
+  </ol>
+</nav>
+
+<h2 id="what">1. Что это и как работает</h2>
+<p>Архив — локальная копия <strong>всех</strong> замеров пробы. Он не связан с доставкой серверу: результат попадает в архив сразу после замера и остаётся там, даже когда сервер его уже забрал.</p>
+<ul>
+  <li>Результаты копятся в памяти и раз в период (по умолчанию 5 минут) пишутся одним JSON-файлом в zip-архив.</li>
+  <li>Если за период замеров не было, файл не создаётся.</li>
+  <li>При остановке пробы накопленное с последней записи дописывается отдельным архивом.</li>
+  <li>Архивы старше срока хранения (по умолчанию 3 дня) удаляются — при старте пробы и после каждой записи.</li>
+  <li>Если записать архив не удалось (нет места, нет прав), результаты остаются в памяти и уходят в следующий архив. Буфер ограничен значением <code>Probe:MaxPendingResults</code>; при переполнении вытесняются самые старые записи.</li>
+</ul>
+
+<h2 id="settings">2. Настройки</h2>
+<p>Секция <code>Probe</code> файла <code>appsettings.json</code> пробы.</p>
+<div class="table-wrap">
+<table>
+  <tr><th>Ключ</th><th>По умолчанию</th><th>Смысл</th></tr>
+  <tr><td><code>ArchiveDir</code></td><td>пусто</td><td>Папка архивов. Пусто — архив выключен. В поставляемом <code>appsettings.json</code> указано <code>archive</code> (папка рядом с пробой).</td></tr>
+  <tr><td><code>ArchiveIntervalMin</code></td><td><code>5</code></td><td>Период записи архива, минут. <code>0</code> — архив выключен.</td></tr>
+  <tr><td><code>ArchiveRetentionDays</code></td><td><code>3</code></td><td>Срок хранения архивов, дней. <code>0</code> — не удалять.</td></tr>
+</table>
+</div>
+<pre><code>"Probe": {
+  "ArchiveDir": "archive",
+  "ArchiveIntervalMin": 5,
+  "ArchiveRetentionDays": 3
+}</code></pre>
+
+<h2 id="files">3. Файлы архива</h2>
+<div class="table-wrap">
+<table>
+  <tr><th>Что</th><th>Вид</th></tr>
+  <tr><td>Имя архива</td><td><code>ГГГГ-ММ-ДД_чч-мм-сс.zip</code> — дата и время создания по местному времени пробы, например <code>2026-10-01_14-05-00.zip</code></td></tr>
+  <tr><td>Содержимое</td><td>Один файл с тем же именем и расширением <code>.json</code>: <code>2026-10-01_14-05-00.json</code>, кодировка UTF-8</td></tr>
+  <tr><td>Два архива в одну секунду</td><td>Второму добавляется номер: <code>2026-10-01_14-05-00-1.zip</code></td></tr>
+</table>
+</div>
+<p>Возраст архива при удалении берётся из имени файла. Файлы с другими именами в этой папке проба не трогает.</p>
+
+<h2 id="record">4. Формат записи</h2>
+<p>JSON-файл — массив объектов, по одному на каждый замер. Объект содержит те же поля, что проба отдаёт серверу, плюс массив разобранных метрик <code>stats</code>.</p>
+<div class="table-wrap">
+<table>
+  <tr><th>Поле</th><th>Тип</th><th>Смысл</th></tr>
+  <tr><td><code>resultId</code></td><td>строка (GUID)</td><td>Уникальный идентификатор замера. По нему сервер отбрасывает дубликаты.</td></tr>
+  <tr><td><code>creation</code></td><td>строка</td><td>Время замера, ISO 8601 со смещением пояса: <code>2026-10-01T14:03:27.1234567+03:00</code>.</td></tr>
+  <tr><td><code>taskId</code></td><td>строка (GUID)</td><td>Идентификатор задачи.</td></tr>
+  <tr><td><code>endNode</code></td><td>строка</td><td>Узел, до которого шёл замер.</td></tr>
+  <tr><td><code>ipAddress</code></td><td>строка</td><td>Адрес из задачи.</td></tr>
+  <tr><td><code>requestInfo</code></td><td>строка</td><td>Адрес пробы, как его знает сервер.</td></tr>
+  <tr><td><code>mode</code></td><td>строка</td><td>Режим зонда: <code>WinPing</code>, <code>TWamp</code> или <code>TWampy</code>.</td></tr>
+  <tr><td><code>callLine</code></td><td>строка</td><td>Командная строка зонда.</td></tr>
+  <tr><td><code>exitCode</code></td><td>число</td><td>Код завершения зонда. Поля нет, если кода не было (например, зонд не запустился).</td></tr>
+  <tr><td><code>outcome</code></td><td>строка</td><td>Исход запуска: <code>Success</code>, <code>ExitCodeError</code>, <code>TimedOut</code>, <code>StartFailed</code>.</td></tr>
+  <tr><td><code>console</code></td><td>строка</td><td>Сырой вывод зонда (stdout).</td></tr>
+  <tr><td><code>errorConsole</code></td><td>строка</td><td>Все ошибки замера: stderr, таймаут, ненулевой код, ошибка запуска.</td></tr>
+  <tr><td><code>stats</code></td><td>массив объектов</td><td>Разобранные метрики, по объекту на сеанс (см. ниже). Поле есть всегда; если метрик нет — пустой массив <code>[]</code>.</td></tr>
+</table>
+</div>
+
+<h2 id="stats">5. Разобранные метрики — <code>stats</code></h2>
+<p>Метрики разбираются из <code>console</code> по тем же правилам, что на сервере, поэтому значения в архиве и в отчёте сервера совпадают. Все задержки и джиттеры — <strong>в миллисекундах</strong>.</p>
+<div class="note">Величина, которой в выводе зонда нет, в JSON <strong>отсутствует</strong> (не <code>null</code> и не <code>0</code>). Ноль в файле — это измеренный ноль.</div>
+
+<h3>Сеанс</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>Поле</th><th>Тип</th><th>Смысл</th></tr>
+  <tr><td><code>fromHost</code>, <code>fromPort</code></td><td>строка, число</td><td>Адрес и порт источника.</td></tr>
+  <tr><td><code>toHost</code>, <code>toPort</code></td><td>строка, число</td><td>Адрес и порт отражателя.</td></tr>
+  <tr><td><code>sid</code></td><td>строка</td><td>Идентификатор сеанса TWAMP (SID).</td></tr>
+  <tr><td><code>first</code>, <code>last</code></td><td>строка</td><td>Время первого и последнего пакета — как напечатал зонд, без смещения пояса.</td></tr>
+</table>
+</div>
+
+<h3>Потери</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>Поле</th><th>Тип</th><th>Смысл</th></tr>
+  <tr><td><code>sent</code></td><td>число</td><td>Отправлено пакетов.</td></tr>
+  <tr><td><code>lost</code></td><td>число</td><td>Потеряно пакетов.</td></tr>
+  <tr><td><code>lossPercent</code></td><td>число</td><td>Процент потерь.</td></tr>
+</table>
+</div>
+
+<h3>Задержки, мс</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>Поле</th><th>Смысл</th></tr>
+  <tr><td><code>rttMin</code>, <code>rttMedian</code>, <code>rttMax</code></td><td>Круговая задержка (туда и обратно): минимум, медиана, максимум.</td></tr>
+  <tr><td><code>sendMin</code>, <code>sendMedian</code>, <code>sendMax</code></td><td>Задержка до отражателя.</td></tr>
+  <tr><td><code>reflectMin</code>, <code>reflectMedian</code>, <code>reflectMax</code></td><td>Задержка от отражателя.</td></tr>
+  <tr><td><code>reflectProcMin</code>, <code>reflectProcMax</code></td><td>Время обработки пакета на отражателе: минимум и максимум.</td></tr>
+</table>
+</div>
+
+<h3>Джиттер (мс) и хопы</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>Поле</th><th>Тип</th><th>Смысл</th></tr>
+  <tr><td><code>twoWayJitter</code></td><td>число</td><td>Джиттер двусторонний.</td></tr>
+  <tr><td><code>sendJitter</code></td><td>число</td><td>Джиттер до отражателя.</td></tr>
+  <tr><td><code>reflectJitter</code></td><td>число</td><td>Джиттер от отражателя.</td></tr>
+  <tr><td><code>sendHops</code></td><td>число</td><td>Число хопов до отражателя.</td></tr>
+  <tr><td><code>reflectHops</code></td><td>число</td><td>Число хопов от отражателя.</td></tr>
+</table>
+</div>
+
+<h2 id="modes">6. Что заполняется в каждом режиме</h2>
+<div class="table-wrap">
+<table>
+  <tr><th>Режим</th><th>Содержимое <code>stats</code></th></tr>
+  <tr><td><code>TWamp</code></td><td>По объекту на каждый блок статистики twping (обычно один). Заполняются все группы полей, которые напечатал зонд.</td></tr>
+  <tr><td><code>TWampy</code></td><td>Один объект. Есть задержки, джиттеры и <code>lossPercent</code>. Нет адресов, <code>sid</code>, <code>first</code>/<code>last</code>, <code>sent</code>/<code>lost</code>, времени обработки на отражателе и хопов — twampy их не печатает. В полях <code>…Median</code> лежит <strong>среднее</strong> (Avg), а не медиана. При полной потере пакетов — только <code>"lossPercent": 100</code>.</td></tr>
+  <tr><td><code>WinPing</code></td><td>Всегда <code>[]</code>: вывод ping в метрики не разбирается (на сервере — так же). Данные замера — в <code>console</code>.</td></tr>
+  <tr><td>Неудачный замер</td><td><code>[]</code>. Причина — в <code>outcome</code>, <code>exitCode</code> и <code>errorConsole</code>.</td></tr>
+</table>
+</div>
+
+<h2 id="example">7. Полный пример</h2>
+<p class="muted">Значения условные. Первый замер — TWamp, второй — TWampy, третий — не запустившийся зонд.</p>
+<pre><code>[
+  {
+    "resultId": "3f2a9c1e-7b4d-4e8a-9c21-5d6f0a1b2c3d",
+    "creation": "2026-10-01T14:03:27.1234567+03:00",
+    "taskId": "b81d4f0a-2c9e-4a77-8f15-0e6a3d9c5b12",
+    "endNode": "10.0.0.15",
+    "ipAddress": "10.0.0.2",
+    "requestInfo": "http://10.0.0.2:8443",
+    "mode": "TWamp",
+    "callLine": "./twping -c 100 10.0.0.15",
+    "exitCode": 0,
+    "outcome": "Success",
+    "console": "--- статистика twping от [10.0.0.2]:43873 к [10.0.0.15]:8960 ---\n…",
+    "errorConsole": "",
+    "stats": [
+      {
+        "fromHost": "10.0.0.2",
+        "fromPort": 43873,
+        "toHost": "10.0.0.15",
+        "toPort": 8960,
+        "sid": "7f000001ee1854f631ea1405d4f25363",
+        "first": "2026-10-01T14:03:26.210",
+        "last": "2026-10-01T14:03:27.373",
+        "sent": 100,
+        "lost": 0,
+        "lossPercent": 0,
+        "rttMin": 0.124,
+        "rttMedian": 0.35,
+        "rttMax": 0.677,
+        "sendMin": 0.0787,
+        "sendMedian": 0.15,
+        "sendMax": 0.399,
+        "reflectMin": 0.0458,
+        "reflectMedian": 0.15,
+        "reflectMax": 0.407,
+        "reflectProcMin": 0.003,
+        "reflectProcMax": 0.055,
+        "twoWayJitter": 0.2,
+        "sendJitter": 0.1,
+        "reflectJitter": 0.2,
+        "sendHops": 0,
+        "reflectHops": 0
+      }
+    ]
+  },
+  {
+    "resultId": "9a0c7e55-1d3b-4f6e-b2a8-7c4e1f0d6a91",
+    "creation": "2026-10-01T14:04:02.0456789+03:00",
+    "taskId": "c4e7a1d2-5b8f-4c30-a9e6-2f1b7d8c0a34",
+    "endNode": "10.0.0.20",
+    "ipAddress": "10.0.0.2",
+    "requestInfo": "http://10.0.0.2:8443",
+    "mode": "TWampy",
+    "callLine": "twampy sender 10.0.0.20:862",
+    "exitCode": 0,
+    "outcome": "Success",
+    "console": "Direction         Min         Max         Avg          Jitter     Loss\n…",
+    "errorConsole": "",
+    "stats": [
+      {
+        "lossPercent": 0,
+        "rttMin": 0.11,
+        "rttMedian": 0.285,
+        "rttMax": 0.488,
+        "sendMin": 0.038,
+        "sendMedian": 0.138,
+        "sendMax": 0.299,
+        "reflectMin": 0.071,
+        "reflectMedian": 0.147,
+        "reflectMax": 0.193,
+        "twoWayJitter": 0.143,
+        "sendJitter": 0.13,
+        "reflectJitter": 0.021
+      }
+    ]
+  },
+  {
+    "resultId": "5e1f8b27-6c4a-4d92-8f03-a7b9c2d4e610",
+    "creation": "2026-10-01T14:04:30.5+03:00",
+    "taskId": "b81d4f0a-2c9e-4a77-8f15-0e6a3d9c5b12",
+    "endNode": "10.0.0.15",
+    "ipAddress": "10.0.0.2",
+    "requestInfo": "http://10.0.0.2:8443",
+    "mode": "TWamp",
+    "callLine": "./twping -c 100 10.0.0.15",
+    "outcome": "StartFailed",
+    "console": "",
+    "errorConsole": "Не удалось запустить зонд…",
+    "stats": []
+  }
+]</code></pre>
+
+</main>
+</body>
+</html>

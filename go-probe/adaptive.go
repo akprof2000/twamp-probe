@@ -83,6 +83,14 @@ func (l *AdaptiveLimiter) Acquire(ctx context.Context) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.inFlight >= l.limit && !l.closed && ctx.Err() == nil {
+		stop := context.AfterFunc(ctx, func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.cond.Broadcast()
+		})
+		defer stop()
+	}
 	for l.inFlight >= l.limit && !l.closed && ctx.Err() == nil {
 		l.cond.Wait()
 	}
