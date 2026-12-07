@@ -18,7 +18,8 @@ namespace SPI.Twamp.Server.Contracts
     /// («2 week 3 day 2 hour», поддерживаются week/day/hour/min и опечатка «weak»).
     /// </para>
     /// </summary>
-    public class ProbeTemplate
+    [CsvRecord]
+    public partial class ProbeTemplate
     {
         /// <summary>
         /// Идентификатор записи в БД (не является колонкой CSV).

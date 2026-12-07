@@ -109,41 +109,42 @@ namespace SPI.Twamp.Server.Controllers
         public async Task<ActionResult> TasksPage(
             [FromQuery] int skip = 0, [FromQuery] int take = 100, [FromQuery] TaskFilter? filter = null)
         {
-            take = Math.Clamp(take, 1, 500);
-            List<(TaskInfo Task, TaskLastResult? Last)> filtered = await FilterTasksAsync(filter ?? new TaskFilter());
-
-            var items = filtered
-                .OrderBy(x => x.Task.Title, StringComparer.OrdinalIgnoreCase)
-                .Skip(Math.Max(0, skip)).Take(take)
-                .Select(x => new
+            filter ??= new TaskFilter();
+            var lastResults = _probeStatus.GetLastResults();
+            var page = await _taskService.GetPageAsync(filter, SelectByResult(filter, lastResults),
+                Math.Max(0, skip), Math.Clamp(take, 1, 500));
+            var items = page.Items.Select(task =>
+            {
+                lastResults.TryGetValue(task.Id, out var last);
+                return new
                 {
-                    x.Task.Id,
-                    x.Task.Title,
-                    x.Task.RequestInfo,
-                    x.Task.EndNode,
-                    Type = x.Task.Type.ToString(),
-                    Mode = x.Task.Mode.ToString(),
-                    x.Task.CronExpression,
-                    x.Task.End,
-                    x.Task.TimeoutSec,
-                    x.Task.Delete,
-                    Last = x.Last is null ? null : new
+                    task.Id,
+                    task.Title,
+                    task.RequestInfo,
+                    task.EndNode,
+                    Type = task.Type.ToString(),
+                    Mode = task.Mode.ToString(),
+                    task.CronExpression,
+                    task.End,
+                    task.TimeoutSec,
+                    task.Delete,
+                    Last = last is null ? null : new
                     {
-                        x.Last.Time,
-                        x.Last.HasError,
-                        x.Last.Outcome,
-                        x.Last.ExitCode,
-                        x.Last.Error
+                        last.Time,
+                        last.HasError,
+                        last.Outcome,
+                        last.ExitCode,
+                        last.Error
                     }
-                });
-
-            // Счётчики для кнопок массовых операций: сколько в выборке реально можно
-            // удалить (активных) и восстановить (удалённых). По ним интерфейс скрывает
-            // ненужную кнопку, когда действовать не над чем.
-            int activeTotal = filtered.Count(x => !x.Task.Delete);
-            int deletedTotal = filtered.Count(x => x.Task.Delete);
-
-            return Ok(new { Total = filtered.Count, ActiveTotal = activeTotal, DeletedTotal = deletedTotal, Items = items });
+                };
+            }).ToArray();
+            return Ok(new
+            {
+                Total = page.ActiveTotal + page.DeletedTotal,
+                page.ActiveTotal,
+                page.DeletedTotal,
+                Items = items
+            });
         }
 
         /// <summary>
@@ -167,63 +168,23 @@ namespace SPI.Twamp.Server.Controllers
                 return BadRequest("action должен быть delete или restore");
             }
 
-            List<(TaskInfo Task, TaskLastResult? Last)> filtered = await FilterTasksAsync(filter ?? new TaskFilter());
-
-            int affected = await _taskService.SetDeletedManyAsync(
-                [.. filtered.Select(x => x.Task)], delete, cancellationToken);
+            filter ??= new TaskFilter();
+            var results = SelectByResult(filter, _probeStatus.GetLastResults());
+            int affected = await _taskService.SetDeletedManyAsync(filter, results, delete, cancellationToken);
 
             _logger.Info("Массовая операция {Action}: изменено {Count} задач", action, affected);
             return Ok(new { Affected = affected });
         }
 
-        /// <summary>Возвращает отфильтрованные задачи вместе с их последними результатами.</summary>
-        private async Task<List<(TaskInfo Task, TaskLastResult? Last)>> FilterTasksAsync(TaskFilter filter)
+        private static TaskResultSelection? SelectByResult(TaskFilter filter,
+            IReadOnlyDictionary<Guid, TaskLastResult> lastResults)
         {
-            IReadOnlyList<TaskInfo> all = await _taskService.GetAllAsync();
-            IReadOnlyDictionary<Guid, TaskLastResult> lastResults = _probeStatus.GetLastResults();
+            if (string.IsNullOrEmpty(filter.Outcome) && string.IsNullOrEmpty(filter.Error)) return null;
 
-            List<(TaskInfo, TaskLastResult?)> filtered = [];
-            foreach (TaskInfo t in all)
-            {
-                TaskLastResult? last = lastResults.TryGetValue(t.Id, out TaskLastResult? lr) ? lr : null;
-                if (MatchesFilter(t, last, filter))
-                {
-                    filtered.Add((t, last));
-                }
-            }
-            return filtered;
-        }
-
-        /// <summary>
-        /// Проверяет соответствие задачи фильтрам списка (все текстовые фильтры —
-        /// «содержит», без учёта регистра).
-        /// </summary>
-        private static bool MatchesFilter(TaskInfo t, TaskLastResult? last, TaskFilter f)
-        {
-            static bool Has(string source, string? term) =>
-                string.IsNullOrEmpty(term) || source.Contains(term, StringComparison.OrdinalIgnoreCase);
-
-            if (!Has(t.Title, f.Title) || !Has(t.RequestInfo, f.Probe) || !Has(t.EndNode, f.Node))
-            {
-                return false;
-            }
-            if (!string.IsNullOrEmpty(f.Type) && !t.Type.ToString().Equals(f.Type, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            if (!string.IsNullOrEmpty(f.Mode) && !t.Mode.ToString().Equals(f.Mode, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            if (f.Status == "active" && t.Delete)
-            {
-                return false;
-            }
-            if (f.Status == "deleted" && !t.Delete)
-            {
-                return false;
-            }
-            return MatchesResult(last, f.Outcome, f.Error);
+            bool includeMissing = MatchesResult(null, filter.Outcome, filter.Error);
+            Guid[] ids = [.. lastResults.Where(x => MatchesResult(x.Value, filter.Outcome, filter.Error) != includeMissing)
+                .Select(x => x.Key)];
+            return new TaskResultSelection(ids, Exclude: includeMissing);
         }
 
         /// <summary>Проверяет фильтры по исходу последнего запуска и тексту ошибки.</summary>

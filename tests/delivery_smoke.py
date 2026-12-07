@@ -1,8 +1,10 @@
 """Exercise the three release binaries against a disposable local ClickHouse instance."""
 import argparse
+import csv
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -27,6 +29,27 @@ def request(url, payload=None, headers=None, method=None):
     req = Request(url, data=payload, headers=headers or {}, method=method)
     with urlopen(req, timeout=4) as res:
         return res.read().decode()
+
+
+def check_report_separators(server, collector, collector_id, headers):
+    for endpoint, defaults in ((server + "/api/userinterface/DownloadFile", {"collectorId": collector_id}),
+                               (collector + "/report", {})):
+        for separator in ('"', '\r', '\n'):
+            url = endpoint + "?" + urlencode({**defaults, "separator": separator})
+            try:
+                request(url, headers=headers)
+            except HTTPError as error:
+                assert error.code == 400, (url, error.code)
+                assert error.headers.get_content_type() != "text/csv" and "Content-Disposition" not in error.headers
+                assert "separator" in error.read().decode().lower()
+            else:
+                raise AssertionError(f"Unsupported report separator accepted at {endpoint}: {separator!r}")
+        for separator in ('|', '\t', ' '):
+            url = endpoint + "?" + urlencode({**defaults, "separator": separator})
+            report = request(url, headers=headers).removeprefix("\ufeff")
+            columns = next(csv.reader(StringIO(report), delimiter=separator))
+            assert columns[:3] == ["Started", "Title", "Id"] and columns[-1] == "Errors", (url, columns)
+    print("PASS: both CSV endpoints reject reserved separators and accept pipe, tab and space")
 
 
 def wait(check, label):
@@ -162,6 +185,7 @@ def run(args, root):
         wait(lambda: request(collector + "/identity", headers=headers), "collector identity")
         registration = request(server + "/api/userinterface/collectors", json.dumps({"url": collector}).encode(), headers)
         assert json.loads(registration)["id"] == "site-a"
+        check_report_separators(server, collector, "site-a", headers)
         request(server + "/api/userinterface/SetInfoClient",
                 json.dumps({"name": "smoke", "requestInfo": probe, "collectorId": "site-a"}).encode(), headers)
         assert json.loads(request(server + "/api/collector/catalog?collectorId=site-a", headers=headers))["probes"] == [probe]

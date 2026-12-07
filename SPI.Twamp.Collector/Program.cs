@@ -6,6 +6,7 @@ using SPI.Twamp.Server.Abstractions;
 using SPI.Twamp.Server.BackgroundServices;
 using SPI.Twamp.Server.Contracts;
 using SPI.Twamp.Server.Infrastructure;
+using SPI.Twamp.Server.Parser;
 using SPI.Twamp.HighAvailability;
 
 if (args.Length > 0 && args[0] == ConfigMerger.CommandLineSwitch)
@@ -100,11 +101,19 @@ app.MapGet("/snapshot", (Guid? instance, long? version, CollectorWorker worker) 
     worker.Snapshot(instance,version) is { } snapshot ? Results.Ok(snapshot) : Results.NoContent());
 app.MapGet("/storage", (CollectorWorker worker, ClickHouseExportService legacy) => worker.Storage(legacy.GetState()));
 app.MapGet("/exchange", (CollectorWorker worker, ClickHouseExportService legacy) => worker.Exchange(legacy.GetState()));
-app.MapGet("/report", async (char? separator, char? decimalSeparator, HttpResponse response,
+app.MapGet("/report", async (string? separator, char? decimalSeparator, HttpResponse response,
     CollectorWorker worker, IResultSpool legacy, CancellationToken ct) =>
 {
+    if (!TwPingParser.TryParseCsvColumnSeparator(separator, out char sep))
+    {
+        response.StatusCode = StatusCodes.Status400BadRequest;
+        response.ContentType = "text/plain; charset=utf-8";
+        await response.WriteAsync(TwPingParser.InvalidCsvSeparatorMessage, ct);
+        return;
+    }
+
     response.ContentType = "text/csv; charset=utf-8";
-    char sep = separator ?? ';', dec = decimalSeparator ?? ',';
+    char dec = decimalSeparator ?? ',';
     await using var writer = new StreamWriter(response.Body, new System.Text.UTF8Encoding(false), leaveOpen: true);
     await writer.WriteLineAsync(ExportRow.CsvHeader(sep));
     foreach (var source in worker.Buffers().Select(b=>b.ReadPendingAsync(ct)).Prepend(legacy.ReadPendingAsync(ct)))

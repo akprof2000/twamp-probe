@@ -268,18 +268,16 @@ func (r *TaskRegistry) AllTasks() []TaskInfo {
 
 // ClearAll останавливает и удаляет ВСЕ задачи по расписанию вместе с файлом реестра.
 // Используется сторожем связи: сервер молчит дольше таймаута — проба считает себя
-// удалённой. Возвращает число остановленных задач.
-func (r *TaskRegistry) ClearAll() int {
+// удалённой. Возвращает число остановленных задач и ошибку дисковой очистки.
+func (r *TaskRegistry) ClearAll() (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	count := len(r.tasks)
+	var inboxErr error
 	if r.inbox != nil {
-		err := r.inbox.discardCommands()
-		r.pendingBlocked = err != nil
-		if err != nil {
-			logRegistry.Error("Не удалось удалить входящие команды", "ошибка", err)
-		}
+		inboxErr = r.inbox.discardCommands()
+		r.pendingBlocked = inboxErr != nil
 	}
 	if stopped := r.cancels.CancelAll(); stopped > 0 {
 		logRegistry.Info("Оборваны запуски", "запусков", stopped)
@@ -291,8 +289,12 @@ func (r *TaskRegistry) ClearAll() int {
 		delete(r.tasks, id)
 		r.registry.Remove(id)
 	}
-	_ = os.Remove(r.file)
-	return count
+	removeErr := os.Remove(r.file)
+	if errors.Is(removeErr, os.ErrNotExist) {
+		removeErr = nil
+	}
+	r.dirty = removeErr != nil
+	return count, errors.Join(inboxErr, removeErr)
 }
 
 // persist сохраняет реестр на диск; вызывается под mu.

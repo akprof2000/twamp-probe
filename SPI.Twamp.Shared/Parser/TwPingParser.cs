@@ -198,7 +198,9 @@ namespace SPI.Twamp.Server.Parser
         /// </summary>
         /// <param name="value">Исходное значение.</param>
         /// <returns>Значение, безопасное для вставки в CSV.</returns>
-        public static string CsvEscape(string? value)
+        public static string CsvEscape(string? value) => CsvEscape(value, ',');
+
+        private static string CsvEscape(string? value, char columnSeparator)
         {
             if (value == null)
             {
@@ -206,6 +208,7 @@ namespace SPI.Twamp.Server.Parser
             }
 
             bool mustQuote =
+                value.Contains(columnSeparator) ||
                 value.Contains(',') ||
                 value.Contains(';') ||
                 value.Contains('"') ||
@@ -215,6 +218,32 @@ namespace SPI.Twamp.Server.Parser
             string escaped = value.Replace("\"", "\"\"");
 
             return mustQuote ? $"\"{escaped}\"" : escaped;
+        }
+
+        /// <summary>Сообщение для запроса с недопустимым разделителем колонок CSV.</summary>
+        public const string InvalidCsvSeparatorMessage =
+            "Параметр separator должен содержать один символ. Двойная кавычка, CR и LF недопустимы.";
+
+        /// <summary>Разбирает разделитель колонок CSV. Если параметр отсутствует, используется точка с запятой.</summary>
+        public static bool TryParseCsvColumnSeparator(string? value, out char separator)
+        {
+            if (value is null)
+            {
+                separator = ';';
+                return true;
+            }
+
+            return char.TryParse(value, out separator) && IsCsvColumnSeparator(separator);
+        }
+
+        private static bool IsCsvColumnSeparator(char separator) => separator is not ('"' or '\r' or '\n');
+
+        internal static string JoinCsvFields(char columnSeparator, params string?[] values)
+        {
+            if (!IsCsvColumnSeparator(columnSeparator))
+                throw new ArgumentException(InvalidCsvSeparatorMessage, nameof(columnSeparator));
+
+            return string.Join(columnSeparator.ToString(), values.Select(value => CsvEscape(value, columnSeparator)));
         }
 
 
@@ -247,7 +276,7 @@ namespace SPI.Twamp.Server.Parser
         /// </summary>
         /// <param name="columnSeparator">Разделитель колонок.</param>
         public static string CsvHeader(char columnSeparator) =>
-            string.Join(columnSeparator, "Started", "Title", "Id", "Mode", "CallLine",
+            JoinCsvFields(columnSeparator, "Started", "Title", "Id", "Mode", "CallLine",
             "FromHost", "FromPort", "ToHost", "ToPort", "SID", "First", "Last", "Sent", "Lost", "LossPercent",
             "RttMin", "RttMedian", "RttMax", "SendMin", "SendMedian", "SendMax",
             "ReflectMin", "ReflectMedian", "ReflectMax", "ReflectProcMin", "ReflectProcMax",
@@ -260,39 +289,39 @@ namespace SPI.Twamp.Server.Parser
         /// <param name="columnSeparator">Разделитель колонок.</param>
         /// <param name="decimalSeparator">Десятичный разделитель чисел.</param>
         public static string ToCsvLine(TwPingStats s, char columnSeparator, char decimalSeparator) =>
-            string.Join(columnSeparator,
-            CsvEscape(s.Started?.ToString("dd.MM.yyyy HH.mm.ss", System.Globalization.CultureInfo.InvariantCulture)),
-            CsvEscape(s.Title),
-            CsvEscape(s.Id?.ToString()),
-            CsvEscape(s.Mode),
-            CsvEscape(s.CallLine),
-            CsvEscape(s.FromHost),
-            CsvEscape(s.FromPort?.ToString()),
-            CsvEscape(s.ToHost),
-            CsvEscape(s.ToPort?.ToString()),
-            CsvEscape(s.Sid),
-            CsvEscape(s.First?.ToString("o")),
-            CsvEscape(s.Last?.ToString("o")),
-            CsvEscape(s.Sent?.ToString()),
-            CsvEscape(s.Lost?.ToString()),
-            CsvEscape(FormatNumber(s.LossPercent, decimalSeparator)),
-            CsvEscape(FormatNumber(s.RttMin, decimalSeparator)),
-            CsvEscape(FormatNumber(s.RttMedian, decimalSeparator)),
-            CsvEscape(FormatNumber(s.RttMax, decimalSeparator)),
-            CsvEscape(FormatNumber(s.SendMin, decimalSeparator)),
-            CsvEscape(FormatNumber(s.SendMedian, decimalSeparator)),
-            CsvEscape(FormatNumber(s.SendMax, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectMin, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectMedian, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectMax, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectProcMin, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectProcMax, decimalSeparator)),
-            CsvEscape(FormatNumber(s.TwoWayJitter, decimalSeparator)),
-            CsvEscape(FormatNumber(s.SendJitter, decimalSeparator)),
-            CsvEscape(FormatNumber(s.ReflectJitter, decimalSeparator)),
-            CsvEscape(s.SendHops?.ToString()),
-            CsvEscape(s.ReflectHops?.ToString()),
-            CsvEscape(s.Errors));
+            JoinCsvFields(columnSeparator,
+            s.Started?.ToString("dd.MM.yyyy HH.mm.ss", CultureInfo.InvariantCulture),
+            s.Title,
+            s.Id?.ToString(),
+            s.Mode,
+            s.CallLine,
+            s.FromHost,
+            s.FromPort?.ToString(),
+            s.ToHost,
+            s.ToPort?.ToString(),
+            s.Sid,
+            s.First?.ToString("o"),
+            s.Last?.ToString("o"),
+            s.Sent?.ToString(),
+            s.Lost?.ToString(),
+            FormatNumber(s.LossPercent, decimalSeparator),
+            FormatNumber(s.RttMin, decimalSeparator),
+            FormatNumber(s.RttMedian, decimalSeparator),
+            FormatNumber(s.RttMax, decimalSeparator),
+            FormatNumber(s.SendMin, decimalSeparator),
+            FormatNumber(s.SendMedian, decimalSeparator),
+            FormatNumber(s.SendMax, decimalSeparator),
+            FormatNumber(s.ReflectMin, decimalSeparator),
+            FormatNumber(s.ReflectMedian, decimalSeparator),
+            FormatNumber(s.ReflectMax, decimalSeparator),
+            FormatNumber(s.ReflectProcMin, decimalSeparator),
+            FormatNumber(s.ReflectProcMax, decimalSeparator),
+            FormatNumber(s.TwoWayJitter, decimalSeparator),
+            FormatNumber(s.SendJitter, decimalSeparator),
+            FormatNumber(s.ReflectJitter, decimalSeparator),
+            s.SendHops?.ToString(),
+            s.ReflectHops?.ToString(),
+            s.Errors);
 
         /// <summary>
         /// Формирует CSV-таблицу из набора статистик (с заголовком).

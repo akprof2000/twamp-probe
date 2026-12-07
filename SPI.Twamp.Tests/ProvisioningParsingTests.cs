@@ -146,5 +146,13 @@ namespace SPI.Twamp.Tests
             Assert.NotEqual(baseId, ProvisioningService.DeterministicTaskId("http://p:443", "10.0.0.1", "d47", "R1"));
             Assert.NotEqual(baseId, ProvisioningService.DeterministicTaskId("http://other:443", "10.0.0.1", "d46", "R1"));
         }
+
+        [Fact]
+        public void DeterministicId_SeparatesDelimitedFields()
+        {
+            Assert.NotEqual(
+                ProvisioningService.DeterministicTaskId("http://p:443", "10.0.0.1", "d46|x", "R1"),
+                ProvisioningService.DeterministicTaskId("http://p:443", "10.0.0.1", "d46", "x|R1"));
+        }
     }
 }

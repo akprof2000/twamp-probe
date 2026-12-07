@@ -1,7 +1,9 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,30 @@ func TestOldScheduleCannotRestartRemovedProbe(t *testing.T) {
 	if response.Code != 409 {
 		t.Fatalf("removed assignment accepted a schedule: %d", response.Code)
 	}
+}
+
+func TestRemovedRouteRetriesClearingTasks(t *testing.T) {
+	tasks, _ := newTestRegistry(t)
+	blockingFile := blockRegistryRemoval(t, tasks)
+	api := apiServer{cfg: &Config{ApiKey: "test"}, tasks: tasks, tracker: NewContactTracker(), results: newTestStore(t, 10),
+		lease: collectorLease{route: deliveryRoute{Revision: 1, Members: []string{"a"}}}}
+	post := func(body string, want int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		api.configureRoute(response, httptest.NewRequest(http.MethodPost, "/api/probeinterface/collectorroute", strings.NewReader(body)))
+		if response.Code != want {
+			t.Fatalf("configure route: status = %d, want %d: %s", response.Code, want, response.Body.String())
+		}
+	}
+	remove := `{"expectedRevision":1,"revision":2,"members":[]}`
+	assign := `{"expectedRevision":2,"revision":3,"members":["a"],"peers":[{"id":"a","url":"http://127.0.0.1:8000"}]}`
+	post(remove, http.StatusServiceUnavailable)
+	post(assign, http.StatusServiceUnavailable)
+	if err := os.Remove(blockingFile); err != nil {
+		t.Fatal(err)
+	}
+	post(remove, http.StatusOK)
+	post(assign, http.StatusOK)
 }
 
 func TestScheduleRevisionIndependentOfOrder(t *testing.T) {

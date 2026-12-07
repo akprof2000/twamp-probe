@@ -55,20 +55,23 @@ func RunWatchdog(ctx context.Context, timeoutHours int, tracker *ContactTracker,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if tracker.autonomous.Load() {
-				continue
-			}
-			last := tracker.Last()
-			// Уже чистили после этого контакта — ждём следующего обращения сервера.
-			if !lastCleared.Before(last) || time.Since(last) < timeout {
-				continue
-			}
-
-			stopped := tasks.ClearAll()
-			lastCleared = time.Now()
-			logWatchdog.Warn("Сервер молчит дольше порога — проба считает себя удалённой, расписание снято",
-				"последний_контакт", last.Format("02.01.2006 15:04"),
-				"порог_ч", timeoutHours, "остановлено_задач", stopped)
+			lastCleared = checkWatchdog(time.Now(), lastCleared, timeout, tracker, tasks)
 		}
 	}
+}
+
+func checkWatchdog(now, lastCleared time.Time, timeout time.Duration, tracker *ContactTracker, tasks *TaskRegistry) time.Time {
+	last := tracker.Last()
+	if tracker.autonomous.Load() || !lastCleared.Before(last) || now.Sub(last) < timeout {
+		return lastCleared
+	}
+	stopped, err := tasks.ClearAll()
+	if err != nil {
+		logWatchdog.Error("Не удалось завершить очистку после потери связи", "ошибка", err, "остановлено_задач", stopped)
+		return lastCleared
+	}
+	logWatchdog.Warn("Сервер молчит дольше порога — проба считает себя удалённой, расписание снято",
+		"последний_контакт", last.Format("02.01.2006 15:04"),
+		"порог_ч", timeout.Hours(), "остановлено_задач", stopped)
+	return last
 }

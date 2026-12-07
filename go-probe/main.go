@@ -171,7 +171,10 @@ func main() {
 	}
 	go api.logDeliveryState(ctx)
 	if api.lease.route.Revision != 0 && len(api.lease.route.Members) == 0 {
-		tasks.ClearAll()
+		if _, err := tasks.ClearAll(); err != nil {
+			logMain.Error("Не удалось очистить задачи снятой с назначения пробы", "ошибка", err)
+			os.Exit(1)
+		}
 	} else {
 		if err := results.recoverCommands(); err != nil {
 			logMain.Error("Не удалось восстановить разовые команды", "ошибка", err)

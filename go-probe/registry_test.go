@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -95,8 +96,8 @@ func TestRegistry_ClearAll(t *testing.T) {
 	reg, _ := newTestRegistry(t)
 
 	reg.MergeJobs([]TaskInfo{schedulerTask("a"), schedulerTask("b")})
-	if stopped := reg.ClearAll(); stopped != 2 {
-		t.Errorf("ожидалось 2 остановленных задачи, получено %d", stopped)
+	if stopped, err := reg.ClearAll(); stopped != 2 || err != nil {
+		t.Errorf("ожидалось 2 остановленных задачи без ошибки, получено %d, %v", stopped, err)
 	}
 	if len(reg.KnownTaskIds()) != 0 {
 		t.Error("после ClearAll реестр должен быть пуст")
@@ -104,6 +105,36 @@ func TestRegistry_ClearAll(t *testing.T) {
 	if _, err := os.Stat(reg.file); !os.IsNotExist(err) {
 		t.Error("файл реестра должен быть удалён")
 	}
+}
+
+func TestRegistry_ClearAllReturnsRegistryRemovalError(t *testing.T) {
+	reg, _ := newTestRegistry(t)
+	blockingFile := blockRegistryRemoval(t, reg)
+	_, err := reg.ClearAll()
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "remove" || pathErr.Path != reg.file {
+		t.Fatalf("expected the remove error for %s, got %v", reg.file, err)
+	}
+	if err := os.Remove(blockingFile); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := reg.ClearAll(); err != nil {
+			t.Fatalf("cleanup retry should succeed even if the path is already absent: %v", err)
+		}
+	}
+}
+
+func blockRegistryRemoval(t *testing.T, reg *TaskRegistry) string {
+	t.Helper()
+	if err := os.Mkdir(reg.file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blockingFile := filepath.Join(reg.file, "blocker")
+	if err := os.WriteFile(blockingFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return blockingFile
 }
 
 func TestRegistry_RespectsFutureStart(t *testing.T) {

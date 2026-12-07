@@ -9,11 +9,20 @@ namespace SPI.Twamp.Server.Infrastructure;
 public sealed class TaskRepository(LiteDbContext context) : ITaskRepository
 {
     private bool _indexesReady;
+    private volatile bool _pageIndexesReady;
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<TaskInfo>> SaveForDeliveryAsync(IEnumerable<TaskInfo> tasks) =>
+    public Task<IReadOnlyList<TaskInfo>> SaveForDeliveryAsync(IEnumerable<TaskInfo> tasks,
+        IReadOnlyDictionary<Guid, ProvisioningTaskKey>? taskKeys = null) =>
         WriteAsync<IReadOnlyList<TaskInfo>>(async db =>
         {
+            if (taskKeys is { Count: > 0 })
+            {
+                var imported = tasks.ToArray();
+                await ProvisioningTaskIds.RestoreAsync(db, imported, taskKeys);
+                tasks = imported;
+            }
+
             var definitions = LiteDbContext.TaskRows(db);
             var removals = LiteDbContext.TaskRemovals(db);
             var commands = new List<TaskInfo>();
@@ -54,6 +63,29 @@ public sealed class TaskRepository(LiteDbContext context) : ITaskRepository
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<TaskInfo>> GetAllAsync() => [.. await context.Tasks.FindAllAsync()];
+
+    /// <inheritdoc/>
+    public async Task<TaskPage> GetPageAsync(TaskFilter filter, TaskResultSelection? results, int skip, int take)
+    {
+        if (!_pageIndexesReady)
+        {
+            await context.TaskWrites.WaitAsync();
+            try
+            {
+                if (!_pageIndexesReady)
+                {
+                    await TaskListQuery.EnsureIndexesAsync(context.Tasks);
+                    _pageIndexesReady = true;
+                }
+            }
+            finally { context.TaskWrites.Release(); }
+        }
+        return await context.InTransactionAsync(db => new TaskListQuery(LiteDbContext.TaskRows(db)).ReadPageAsync(filter, results, skip, take));
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<Guid>> GetMatchingIdsAsync(TaskFilter filter, TaskResultSelection? results, bool deleted) =>
+        context.InTransactionAsync(db => new TaskListQuery(LiteDbContext.TaskRows(db)).ReadIdsAsync(filter, results, deleted));
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<TaskInfo>> SetDeletedAsync(IEnumerable<Guid> ids, bool deleted) => WriteAsync(async db =>

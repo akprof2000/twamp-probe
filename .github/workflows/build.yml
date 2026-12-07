@@ -15,16 +15,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Установка .NET 11
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 11.0.x
-
-      - name: Сборка решения
-        run: dotnet build SPI.TWamp.slnx -c Release
-
-      - name: Юнит-тесты
-        run: dotnet test --project SPI.Twamp.Tests/SPI.Twamp.Tests.csproj -c Release --no-build
+      - name: Сборка и тесты .NET с ClickHouse в Docker
+        run: bash tests/ci-docker.sh dotnet test --solution SPI.TWamp.slnx -c Release
 
   # Go-проба: статический анализ, юнит-тесты и сборка обоих таргетов.
   go-probe:
@@ -34,24 +26,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Установка Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: "1.27.4"
-          cache-dependency-path: go-probe/go.sum
-
-      - name: Проверка и тесты
-        working-directory: go-probe
+      - name: Проверка, тесты и сборка Go в Docker (linux + windows)
         run: |
-          test -z "$(gofmt -l .)" || { echo "gofmt: файлы не отформатированы"; gofmt -l .; exit 1; }
-          go vet ./...
-          go test ./...
-
-      - name: Сборка (linux + windows)
-        working-directory: go-probe
-        run: |
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build ./...
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+          bash tests/ci-docker.sh go bash -euc '
+            test -z "$(gofmt -l .)" || { echo "gofmt: файлы не отформатированы"; gofmt -l .; exit 1; }
+            go vet ./...
+            go test ./...
+            CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build ./...
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+          '
 
   # Тот же набор, но в CentOS — системе, где проба и работает.
   #
@@ -106,6 +89,9 @@ jobs:
           CLICKHOUSE_PASSWORD: delivery-test
         ports:
           - 8123:8123
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping"
+          --health-interval 2s --health-timeout 2s --health-retries 30
     env:
       TWAMP_CLICKHOUSE_URL: http://127.0.0.1:8123
       TWAMP_CLICKHOUSE_PASSWORD: delivery-test
@@ -119,16 +105,18 @@ jobs:
           go-version: "1.27.4"
           cache-dependency-path: go-probe/go.sum
       - run: dotnet build SPI.TWamp.slnx -c Release
-      - run: go build -o "$RUNNER_TEMP/twamp-probe" .
+      - run: |
+          mkdir -p "$RUNNER_TEMP/twamp-ci"
+          go build -o "$RUNNER_TEMP/twamp-ci/twamp-probe" .
         working-directory: go-probe
       - name: Проверка трёх служб при сбоях базы и связи
         run: |
-          python3 tests/delivery_smoke.py --failover --clickhouse "$TWAMP_CLICKHOUSE_URL" \
-            --probe "$RUNNER_TEMP/twamp-probe" \
+          bash tests/ci-docker.sh smoke tests/delivery_smoke.py --failover --clickhouse "$TWAMP_CLICKHOUSE_URL" \
+            --probe "$RUNNER_TEMP/twamp-ci/twamp-probe" \
             --configurator SPI.Twamp.Server/bin/Release/net11.0/SPI.Twamp.Server \
             --collector SPI.Twamp.Collector/bin/Release/net11.0/SPI.Twamp.Collector
       - name: Автономная работа двух проб и трёх съёмников под Linux
         run: |
-          python3 tests/ordered_smoke.py --clickhouse "$TWAMP_CLICKHOUSE_URL" --probe "$RUNNER_TEMP/twamp-probe" \
+          bash tests/ci-docker.sh smoke tests/ordered_smoke.py --clickhouse "$TWAMP_CLICKHOUSE_URL" --probe "$RUNNER_TEMP/twamp-ci/twamp-probe" \
             --configurator SPI.Twamp.Server/bin/Release/net11.0/SPI.Twamp.Server \
             --collector SPI.Twamp.Collector/bin/Release/net11.0/SPI.Twamp.Collector

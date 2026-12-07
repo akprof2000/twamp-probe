@@ -186,12 +186,8 @@ namespace SPI.Twamp.Server.Application
         /// Детерминированный идентификатор задачи из связки «проба + узел + шаблон + устройство».
         /// Повторная загрузка того же файла обновляет существующие задачи, а не создаёт дубли.
         /// </summary>
-        public static Guid DeterministicTaskId(string probe, string ip, string templateName, string deviceName)
-        {
-            byte[] hash = System.Security.Cryptography.MD5.HashData(
-                Encoding.UTF8.GetBytes($"{probe}|{ip}|{templateName}|{deviceName}"));
-            return new Guid(hash);
-        }
+        public static Guid DeterministicTaskId(string probe, string ip, string templateName, string deviceName) =>
+            new ProvisioningTaskKey(probe, ip, "", templateName, deviceName).NewId();
 
         /// <inheritdoc/>
         public async Task<TemplateUploadResult> UploadTemplatesAsync(Stream csv, string setName,
@@ -297,6 +293,7 @@ namespace SPI.Twamp.Server.Application
             // --- Наложение шаблонов: задач = маршрутизаторы × шаблоны ---
             DateTime createdAt = DateTime.Now;
             List<TaskInfo> tasks = [];
+            Dictionary<Guid, ProvisioningTaskKey> taskKeys = [];
 
             foreach (ProbeTemplate template in activeTemplates)
             {
@@ -312,16 +309,20 @@ namespace SPI.Twamp.Server.Application
 
                 foreach ((string name, string ip) in routers)
                 {
+                    // LiteDB может вернуть null для пустых строк в старых шаблонах.
+                    var key = new ProvisioningTaskKey(template.Probe ?? "", ip, template.SetName ?? "", template.Name ?? "", name);
+                    Guid id = key.NewId();
+                    taskKeys[id] = key;
                     tasks.Add(new TaskInfo
                     {
                         // Детерминированный Id: повторная загрузка того же файла
                         // обновляет задачи, а не создаёт дубликаты. Имя набора включено,
                         // чтобы одноимённые шаблоны из разных наборов не пересекались.
-                        Id = DeterministicTaskId(template.Probe, ip, $"{template.SetName}/{template.Name}", name),
+                        Id = id,
                         // IP включён в имя, чтобы задачи различались даже когда одно
                         // устройство встречается в файле с несколькими адресами.
-                        Title = $"{name}-{ip}-{template.Name}",
-                        RequestInfo = template.Probe,
+                        Title = key.Title,
+                        RequestInfo = key.Probe,
                         EndNode = ip,
                         Type = template.Type,
                         Mode = template.Mode,
@@ -346,7 +347,7 @@ namespace SPI.Twamp.Server.Application
             _logger.Info("Сгенерировано задач: {Tasks} (маршрутизаторов {Routers} × шаблонов {Templates})",
                 tasks.Count, routers.Count, activeTemplates.Count);
 
-            return new ProvisioningResult(tasks, routers.Count, activeTemplates.Count, rejected);
+            return new ProvisioningResult(tasks, routers.Count, activeTemplates.Count, rejected) { TaskKeys = taskKeys };
         }
 
         /// <inheritdoc/>

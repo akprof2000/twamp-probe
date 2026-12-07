@@ -18,6 +18,10 @@ public sealed class TaskService(
     public Task<IReadOnlyList<TaskInfo>> GetAllAsync() => tasks.GetAllAsync();
 
     /// <inheritdoc/>
+    public Task<TaskPage> GetPageAsync(TaskFilter filter, TaskResultSelection? results, int skip, int take) =>
+        tasks.GetPageAsync(filter, results, skip, take);
+
+    /// <inheritdoc/>
     public Task<IReadOnlyList<TaskInfo>> GetByRequestInfoAsync(string requestInfo) =>
         tasks.GetByRequestInfoAsync(requestInfo);
 
@@ -26,12 +30,13 @@ public sealed class TaskService(
         AddRangeAsync([task], cancellationToken);
 
     /// <inheritdoc/>
-    public async Task AddRangeAsync(IReadOnlyList<TaskInfo> changes, CancellationToken cancellationToken)
+    public async Task AddRangeAsync(IReadOnlyList<TaskInfo> changes, CancellationToken cancellationToken,
+        IReadOnlyDictionary<Guid, ProvisioningTaskKey>? taskKeys = null)
     {
         if (changes.Count == 0) return;
 
         logger.Info("Сохранение задач: {Count}", changes.Count);
-        var commands = await tasks.SaveForDeliveryAsync(changes);
+        var commands = await tasks.SaveForDeliveryAsync(changes, taskKeys);
         await NotifyAndDeliverAsync(commands, cancellationToken);
     }
 
@@ -44,9 +49,12 @@ public sealed class TaskService(
     }
 
     /// <inheritdoc/>
-    public async Task<int> SetDeletedManyAsync(IReadOnlyList<TaskInfo> selected, bool deleted, CancellationToken cancellationToken)
+    public async Task<int> SetDeletedManyAsync(TaskFilter filter, TaskResultSelection? results, bool deleted, CancellationToken cancellationToken)
     {
-        var changed = await tasks.SetDeletedAsync(selected.Select(t => t.Id), deleted);
+        var selected = await tasks.GetMatchingIdsAsync(filter, results, !deleted);
+        if (selected.Count == 0) return 0;
+
+        var changed = await tasks.SetDeletedAsync(selected, deleted);
         await NotifyAndDeliverAsync(changed, cancellationToken);
         return changed.Count;
     }

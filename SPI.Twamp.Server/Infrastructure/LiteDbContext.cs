@@ -19,7 +19,7 @@ namespace SPI.Twamp.Server.Infrastructure
         public LiteDbContext(IConfiguration configuration)
         {
             string path = configuration["Database:Path"] ?? "TWamp.db";
-            _db = new LiteDatabaseAsync(new ConnectionString(path));
+            _db = new LiteDatabaseAsync(new ConnectionString(path), new BsonMapper());
         }
 
         /// <summary>Коллекция съёмников.</summary>

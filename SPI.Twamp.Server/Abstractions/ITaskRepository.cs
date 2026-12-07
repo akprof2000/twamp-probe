@@ -12,7 +12,8 @@ namespace SPI.Twamp.Server.Abstractions
     public interface ITaskRepository
     {
         /// <summary>Сохраняет задачи и ставит изменения в очередь доставки в одной транзакции.</summary>
-        Task<IReadOnlyList<TaskInfo>> SaveForDeliveryAsync(IEnumerable<TaskInfo> tasks);
+        Task<IReadOnlyList<TaskInfo>> SaveForDeliveryAsync(IEnumerable<TaskInfo> tasks,
+            IReadOnlyDictionary<Guid, ProvisioningTaskKey>? taskKeys = null);
 
         /// <summary>Импортирует определения с автономной пробы без повторной отправки.</summary>
         Task UpsertRangeAsync(IEnumerable<TaskInfo> tasks);
@@ -25,6 +26,12 @@ namespace SPI.Twamp.Server.Abstractions
 
         /// <summary>Возвращает полный список задач.</summary>
         Task<IReadOnlyList<TaskInfo>> GetAllAsync();
+
+        /// <summary>Возвращает страницу задач и счётчики после фильтрации.</summary>
+        Task<TaskPage> GetPageAsync(TaskFilter filter, TaskResultSelection? results, int skip, int take);
+
+        /// <summary>Возвращает идентификаторы задач для массовой операции.</summary>
+        Task<IReadOnlyList<Guid>> GetMatchingIdsAsync(TaskFilter filter, TaskResultSelection? results, bool deleted);
 
         /// <summary>Меняет пометку удаления у существующих задач и сохраняет команды доставки.</summary>
         Task<IReadOnlyList<TaskInfo>> SetDeletedAsync(IEnumerable<Guid> ids, bool deleted);

@@ -177,45 +177,45 @@ namespace SPI.Twamp.Server.Contracts
 
         /// <summary>Строка заголовка CSV-отчёта.</summary>
         /// <param name="columnSeparator">Разделитель колонок.</param>
-        public static string CsvHeader(char columnSeparator) => string.Join(columnSeparator, CsvColumns);
+        public static string CsvHeader(char columnSeparator) => TwPingParser.JoinCsvFields(columnSeparator, CsvColumns);
 
         /// <summary>Формирует строку CSV-отчёта.</summary>
         /// <param name="columnSeparator">Разделитель колонок.</param>
         /// <param name="decimalSeparator">Десятичный разделитель чисел.</param>
         public string ToCsvLine(char columnSeparator, char decimalSeparator) =>
-            string.Join(columnSeparator,
-            TwPingParser.CsvEscape(FormatStarted()),
-            TwPingParser.CsvEscape(Title),
-            TwPingParser.CsvEscape(Id),
-            TwPingParser.CsvEscape(Mode),
-            TwPingParser.CsvEscape(CallLine),
-            TwPingParser.CsvEscape(FromHost),
-            TwPingParser.CsvEscape(FromPort?.ToString()),
-            TwPingParser.CsvEscape(ToHost),
-            TwPingParser.CsvEscape(ToPort?.ToString()),
-            TwPingParser.CsvEscape(SID),
-            TwPingParser.CsvEscape(First),
-            TwPingParser.CsvEscape(Last),
-            TwPingParser.CsvEscape(Sent?.ToString()),
-            TwPingParser.CsvEscape(Lost?.ToString()),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(LossPercent, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(RttMin, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(RttMedian, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(RttMax, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(SendMin, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(SendMedian, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(SendMax, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectMin, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectMedian, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectMax, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectProcMin, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectProcMax, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(TwoWayJitter, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(SendJitter, decimalSeparator)),
-            TwPingParser.CsvEscape(TwPingParser.FormatNumber(ReflectJitter, decimalSeparator)),
-            TwPingParser.CsvEscape(SendHops?.ToString()),
-            TwPingParser.CsvEscape(ReflectHops?.ToString()),
-            TwPingParser.CsvEscape(Errors));
+            TwPingParser.JoinCsvFields(columnSeparator,
+            FormatStarted(),
+            Title,
+            Id,
+            Mode,
+            CallLine,
+            FromHost,
+            FromPort?.ToString(),
+            ToHost,
+            ToPort?.ToString(),
+            SID,
+            First,
+            Last,
+            Sent?.ToString(),
+            Lost?.ToString(),
+            TwPingParser.FormatNumber(LossPercent, decimalSeparator),
+            TwPingParser.FormatNumber(RttMin, decimalSeparator),
+            TwPingParser.FormatNumber(RttMedian, decimalSeparator),
+            TwPingParser.FormatNumber(RttMax, decimalSeparator),
+            TwPingParser.FormatNumber(SendMin, decimalSeparator),
+            TwPingParser.FormatNumber(SendMedian, decimalSeparator),
+            TwPingParser.FormatNumber(SendMax, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectMin, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectMedian, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectMax, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectProcMin, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectProcMax, decimalSeparator),
+            TwPingParser.FormatNumber(TwoWayJitter, decimalSeparator),
+            TwPingParser.FormatNumber(SendJitter, decimalSeparator),
+            TwPingParser.FormatNumber(ReflectJitter, decimalSeparator),
+            SendHops?.ToString(),
+            ReflectHops?.ToString(),
+            Errors);
 
         /// <summary>Переводит время запуска из формата хранения в формат CSV-отчёта.</summary>
         private string FormatStarted() =>

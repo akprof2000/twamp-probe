@@ -14,6 +14,9 @@ namespace SPI.Twamp.Server.Abstractions
         /// <summary>Возвращает полный список задач.</summary>
         Task<IReadOnlyList<TaskInfo>> GetAllAsync();
 
+        /// <summary>Возвращает страницу задач и счётчики после фильтрации.</summary>
+        Task<TaskPage> GetPageAsync(TaskFilter filter, TaskResultSelection? results, int skip, int take);
+
         /// <summary>Возвращает задачи, привязанные к указанной пробе.</summary>
         Task<IReadOnlyList<TaskInfo>> GetByRequestInfoAsync(string requestInfo);
 
@@ -27,7 +30,9 @@ namespace SPI.Twamp.Server.Abstractions
         /// </summary>
         /// <param name="tasks">Задачи для сохранения и доставки.</param>
         /// <param name="cancellationToken">Токен отмены.</param>
-        Task AddRangeAsync(IReadOnlyList<TaskInfo> tasks, CancellationToken cancellationToken);
+        /// <param name="taskKeys">Исходные ключи задач импорта, для которых проверяются исторические идентификаторы.</param>
+        Task AddRangeAsync(IReadOnlyList<TaskInfo> tasks, CancellationToken cancellationToken,
+            IReadOnlyDictionary<Guid, ProvisioningTaskKey>? taskKeys = null);
 
         /// <summary>Помечает задачу удалённой и отправляет обновлённый список её пробе.</summary>
         Task DeleteAsync(Guid id, CancellationToken cancellationToken);
@@ -55,11 +60,12 @@ namespace SPI.Twamp.Server.Abstractions
         /// или восстанавливает их (false) и рассылает изменения пробам пакетами.
         /// Используется для операций над отфильтрованным списком.
         /// </summary>
-        /// <param name="tasks">Задачи для изменения.</param>
+        /// <param name="filter">Фильтр задач для изменения.</param>
+        /// <param name="results">Отбор по последнему известному результату.</param>
         /// <param name="deleted">Новое состояние пометки удаления.</param>
         /// <param name="cancellationToken">Токен отмены.</param>
         /// <returns>Число фактически изменённых задач.</returns>
-        Task<int> SetDeletedManyAsync(IReadOnlyList<TaskInfo> tasks, bool deleted, CancellationToken cancellationToken);
+        Task<int> SetDeletedManyAsync(TaskFilter filter, TaskResultSelection? results, bool deleted, CancellationToken cancellationToken);
 
         /// <summary>Помечает удалёнными все задачи пробы и отправляет ей обновлённый список.</summary>
         Task DeleteByRequestInfoAsync(string requestInfo, CancellationToken cancellationToken);

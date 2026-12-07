@@ -219,3 +219,39 @@ func TestCommandInbox_DeletionRetainsReceiptsWithoutRerunning(t *testing.T) {
 		t.Fatalf("a deleted claim produced a result: count=%d err=%v", count, err)
 	}
 }
+
+func TestCommandInbox_ContinueIfErrorControlsRemainingMeasurements(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		continueAfterError bool
+		want               int
+	}{
+		{name: "stop", want: 2},
+		{name: "continue", continueAfterError: true, want: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, store, _ := newTestRunner(t, filepath.Join(t.TempDir(), "missing-probe"), "")
+			task := commandForTest()
+			task.Circles, task.Repeats = 2, 3
+			task.EndNode = "127.0.0.1;127.0.0.2"
+			task.ContinueIfError = tc.continueAfterError
+			if err := store.acceptCommands([]TaskInfo{task}); err != nil {
+				t.Fatal(err)
+			}
+			claimCommandForTest(t, store, task)
+			runner.RunForNodes(context.Background(), &task)
+			if err := store.recoverCommands(); err != nil {
+				t.Fatal(err)
+			}
+			results := store.TakeBatch(time.Second).Items
+			if len(results) != tc.want {
+				t.Fatalf("persisted results = %d, want %d", len(results), tc.want)
+			}
+			for _, result := range results {
+				if result.Outcome != string(OutcomeStartFailed) {
+					t.Fatalf("expected a recorded measurement error, got %+v", result)
+				}
+			}
+		})
+	}
+}

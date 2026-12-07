@@ -7,11 +7,13 @@ namespace SPI.Twamp.Server.Contracts
     /// <summary>
     /// Строка CSV-файла импорта задач. Соответствует одной задаче зондирования.
     /// </summary>
-    public class CsvRow
+    [CsvRecord]
+    public partial class CsvRow
     {
         /// <summary>
         /// Внешний идентификатор (NRI) — не используется логикой, только для справки.
         /// </summary>
+        [CsvColumn(Optional = true)]
         public ulong? NriId { get; set; }
         /// <summary>
         /// Имя (метка) задачи из файла.

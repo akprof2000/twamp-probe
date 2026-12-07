@@ -123,6 +123,13 @@ func (a *apiServer) configureRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stale route", 409)
 		return
 	}
+	if l.route.Revision != 0 && len(l.route.Members) == 0 && len(route.Members) != 0 {
+		if _, err := a.tasks.ClearAll(); err != nil {
+			logResults.Error("Не удалось очистить задачи перед новым назначением", "ошибка", err)
+			http.Error(w, "could not clear previous tasks", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if route.Revision != l.route.Revision {
 		data, err := json.Marshal(route)
 		if err == nil {
@@ -138,7 +145,11 @@ func (a *apiServer) configureRoute(w http.ResponseWriter, r *http.Request) {
 		logResults.Info("Назначение съёмников сохранено", "ревизия", route.Revision, "порядок", route.Members)
 	}
 	if len(route.Members) == 0 {
-		a.tasks.ClearAll()
+		if _, err := a.tasks.ClearAll(); err != nil {
+			logResults.Error("Не удалось очистить задачи снятой с назначения пробы", "ошибка", err)
+			http.Error(w, "could not clear tasks", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	writeJSON(w, route.Revision)
 }

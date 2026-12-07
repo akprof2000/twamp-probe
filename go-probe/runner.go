@@ -87,7 +87,8 @@ func (r *ProbeRunner) runSingleNode(ctx context.Context, task *TaskInfo, node st
 			if result.Cancelled {
 				return // задачу удалили — прекращаем циклы, результат не отправляем
 			}
-			lastForNode := circle == task.Circles-1 && repeat == task.Repeats-1
+			stopAfterError := !task.ContinueIfError && result.Outcome != string(OutcomeSuccess)
+			lastForNode := stopAfterError || circle == task.Circles-1 && repeat == task.Repeats-1
 			for ctx.Err() == nil {
 				if err := r.results.addRunResult(result, task.DeliveryId, lastForNode); err == nil {
 					break
@@ -99,6 +100,9 @@ func (r *ProbeRunner) runSingleNode(ctx context.Context, task *TaskInfo, node st
 				case <-ctx.Done():
 					return
 				}
+			}
+			if stopAfterError {
+				return
 			}
 		}
 		// Пауза между циклами (кроме последнего).

@@ -15,7 +15,11 @@ namespace SPI.Twamp.Server.Abstractions
         IReadOnlyList<TaskInfo> Tasks,
         int Routers,
         int Templates,
-        IReadOnlyList<string> Rejected);
+        IReadOnlyList<string> Rejected)
+    {
+        /// <summary>Ключи задач для проверки ранее выданных идентификаторов при сохранении импорта.</summary>
+        public IReadOnlyDictionary<Guid, ProvisioningTaskKey>? TaskKeys { get; init; }
+    }
 
     /// <summary>
     /// Сервис массового создания задач: хранит именованные наборы шаблонов и

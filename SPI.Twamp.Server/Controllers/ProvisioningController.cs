@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using NLog;
 using SPI.Twamp.Server.Abstractions;
 using SPI.Twamp.Server.Contracts;
+using SPI.Twamp.Server.Parser;
 using System.ComponentModel.DataAnnotations;
 
 namespace SPI.Twamp.Server.Controllers
@@ -33,16 +34,21 @@ namespace SPI.Twamp.Server.Controllers
         /// <param name="cancellationToken">Токен отмены (разрыв соединения клиентом).</param>
         /// <param name="collectorId">Съёмник для выгрузки отчёта.</param>
         [HttpGet("[action]")]
-        public async Task DownloadFile(
-            [FromQuery] char separator = ';', [FromQuery] char decimalSeparator = ',',
+        public async Task<IActionResult> DownloadFile(
+            [FromQuery] string? separator = null, [FromQuery] char decimalSeparator = ',',
             CancellationToken cancellationToken = default, [FromQuery] string? collectorId = null)
         {
+            // MVC преобразует строковый параметр из одних пробельных символов в null.
+            if (!TwPingParser.TryParseCsvColumnSeparator(separator ?? Request.Query["separator"].FirstOrDefault(), out char columnSeparator))
+                return BadRequest(TwPingParser.InvalidCsvSeparatorMessage);
+
             Response.ContentType = "text/csv; charset=utf-8";
             Response.Headers.ContentDisposition =
                 $"attachment; filename=data_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
 
             await using StreamWriter writer = new(Response.Body, System.Text.Encoding.UTF8, leaveOpen: true);
-            await _reportService.StreamCsvAsync(separator, decimalSeparator, writer, cancellationToken, collectorId);
+            await _reportService.StreamCsvAsync(columnSeparator, decimalSeparator, writer, cancellationToken, collectorId);
+            return new EmptyResult();
         }
 
         /// <summary>Загружает задачи из CSV-файла.</summary>
@@ -192,7 +198,14 @@ namespace SPI.Twamp.Server.Controllers
             ProvisioningResult result = await _provisioningService.GenerateAsync(stream, set, cancellationToken);
 
             // Пакетная заливка: одна запись в БД и один SetJobs на пачку для каждой пробы.
-            await _taskService.AddRangeAsync(result.Tasks, cancellationToken);
+            try
+            {
+                await _taskService.AddRangeAsync(result.Tasks, cancellationToken, result.TaskKeys);
+            }
+            catch (ProvisioningIdentityConflictException ex)
+            {
+                return Conflict(new { Error = ex.Message });
+            }
 
             return Ok(new
             {
