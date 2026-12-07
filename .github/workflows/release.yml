@@ -144,13 +144,36 @@ jobs:
       # то есть работает и на CentOS 7, и на любом дистрибутиве новее.
       - name: twping из релизного пакета perfSONAR (el7/CentOS 7)
         run: |
-          set -e
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
           RPM=twamp-client-5.0.8-1.el7.x86_64.rpm
-          curl -fsSL --retry 3 -o "$RPM" \
-            "https://software.internet2.edu/rpms/el7/x86_64/main/RPMS/$RPM"
-          command -v rpm2cpio >/dev/null || sudo apt-get install -y -qq rpm
-          rpm2cpio "$RPM" | cpio -idm ./usr/bin/twping
-          install -m 0755 usr/bin/twping go-probe/twping
+          SHA256=5d4024dff482df329ad861fa16d76cb65864c648cbcc84f6d18c9595e2713d34
+
+          download () {
+            curl -fsSL --retry 3 --connect-timeout 10 --max-time 90 \
+              --proto '=https' --proto-redir '=https' --output "$1" "$2"
+          }
+          verify () {
+            printf '%s  %s\n' "$SHA256" "$tmp/twping" | sha256sum --check --status
+          }
+          extract_rpm () {
+            download "$tmp/$RPM" "https://software.internet2.edu/rpms/el7/x86_64/main/RPMS/$RPM" || return 1
+            if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
+              sudo apt-get install -y -qq rpm2cpio cpio || return 1
+            fi
+            rpm2cpio "$tmp/$RPM" | cpio -i --to-stdout ./usr/bin/twping > "$tmp/twping"
+          }
+
+          if ! extract_rpm || ! verify; then
+            echo "::warning::RPM недоступен или не прошёл проверку. Используем twping из Linux-архива пробы v1.29.2."
+            download "$tmp/probe.tar.gz" \
+              "https://github.com/akprof2000/twamp-probe/releases/download/v1.29.2/twamp-probe-go-1.29.2-linux-x64.tar.gz"
+            tar -xOzf "$tmp/probe.tar.gz" twamp-probe-go/twping > "$tmp/twping"
+          fi
+
+          verify || { echo "::error::SHA-256 twping не совпадает с проверенной версией perfSONAR"; exit 1; }
+          install -m 0755 "$tmp/twping" go-probe/twping
 
           # Страховка: пакет должен остаться совместимым с CentOS 7 (glibc 2.17).
           need=$(readelf -V go-probe/twping | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1)
