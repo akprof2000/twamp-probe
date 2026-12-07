@@ -39,7 +39,7 @@ DOCKERFILE
         docker build -t twamp-ci-smoke:11.0 - <<'DOCKERFILE'
 FROM docker:cli AS docker-cli
 FROM mcr.microsoft.com/dotnet/sdk:11.0
-RUN apt-get update && apt-get install -y --no-install-recommends python3 iputils-ping && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 iputils-ping libcap2-bin && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 DOCKERFILE
         if [[ "$1" == tests/ha_smoke.py ]]; then

@@ -9,7 +9,6 @@ namespace SPI.Twamp.Server.Infrastructure;
 internal sealed class TaskListQuery(ILiteCollectionAsync<TaskInfo> tasks)
 {
     private const string UnsupportedText = @"[^\x00-\x7f\u0410-\u044f\u0401\u0451]";
-    private static readonly Regex UnsupportedCharacters = new(UnsupportedText);
     private static readonly TaskInfo Defaults = new();
     private static readonly BsonExpression IsDeleted = BsonExpression.Create("$.Delete = true");
     private static readonly BsonExpression IsActive = BsonExpression.Create("$.Delete = false OR $.Delete = null");
@@ -92,7 +91,7 @@ internal sealed class TaskListQuery(ILiteCollectionAsync<TaskInfo> tasks)
             new TextFilter(nameof(TaskInfo.EndNode), Defaults.EndNode, filter.Node)
         };
         var requested = fields.Where(f => !string.IsNullOrEmpty(f.Term)).ToArray();
-        if (requested.Any(f => UnsupportedCharacters.IsMatch(f.Term!))) return new Selection(where, deleted, false);
+        if (requested.Any(f => HasUnsupportedCharacters(f.Term!))) return new Selection(where, deleted, false);
 
         // Для ASCII и русского алфавита UPPER даёт тот же результат, что OrdinalIgnoreCase.
         // Остальные строки обрабатываются .NET на проекции без параметров задания.
@@ -154,6 +153,9 @@ internal sealed class TaskListQuery(ILiteCollectionAsync<TaskInfo> tasks)
 
     private static bool Contains(string value, string? term) =>
         string.IsNullOrEmpty(term) || value.Contains(term, StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasUnsupportedCharacters(string value) =>
+        value.Any(c => c is not (<= '\x7f' or >= '\u0410' and <= '\u044f' or '\u0401' or '\u0451'));
 
     private static bool TryEnum<T>(string? value, out T? parsed) where T : struct, Enum
     {
